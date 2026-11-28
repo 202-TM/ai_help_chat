@@ -15,18 +15,56 @@ from aiohttp import web
 from store import Store
 
 
+def _is_placeholder(value: str) -> bool:
+    s = str(value or "").strip()
+    if not s or len(s) < 4:
+        return True
+    upper = s.upper()
+    return upper.startswith("CHANGE_ME") or upper.startswith("YOUR_") or "<" in s or ">" in s
+
+
+def validate_bridge_config(config: dict):
+    if not isinstance(config, dict):
+        raise ValueError("Bridge config must be a JSON object")
+    account = str(config.get("account") or "").strip()
+    group = config.get("jev_group")
+    if not account or account.upper().startswith(("CHANGE_ME", "YOUR_")) or not isinstance(group, dict):
+        raise ValueError("Bridge config requires valid account and jev_group object")
+    gid = str(group.get("id") or "").strip()
+    if not gid or gid.upper().startswith(("CHANGE_ME", "YOUR_")):
+        raise ValueError("Bridge config requires a valid jev_group.id")
+    port = int(group.get("port") or 0)
+    if not (1 <= port <= 65535):
+        raise ValueError("Bridge config requires a valid jev_group.port")
+    tok = str(group.get("token") or "").strip()
+    src_tok = str(group.get("source_token") or "").strip()
+    if _is_placeholder(tok) or _is_placeholder(src_tok):
+        raise ValueError("Bridge config requires non-placeholder jev_group.token and jev_group.source_token")
+    if hmac.compare_digest(tok, src_tok):
+        raise ValueError("jev_group.token and jev_group.source_token must be distinct")
+    ui_tok = str(config.get("ui_token") or "").strip()
+    if ui_tok and hmac.compare_digest(tok, ui_tok):
+        raise ValueError("jev_group.token must be distinct from ui_token")
+
+
 class GroupBridge:
     def __init__(self, root, config):
+        validate_bridge_config(config)
         self.root = Path(root).resolve()
         self.db_path = self.root / "data" / "archive.sqlite3"
         self.account = str(config["account"])
         self.group = config["jev_group"]
         self.group_id = str(self.group["id"])
         self.socket = None
-        self.pending = {}
+        self._connecting = False
+        self._conn_pending = {}
         self._read_local = threading.local()
         self._read_stores = []
         self._read_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="group-bridge-ro")
+
+    @property
+    def pending(self):
+        return self._conn_pending
 
     def _ro_store(self):
         store = getattr(self._read_local, "store", None)
@@ -37,6 +75,9 @@ class GroupBridge:
         return store
 
     async def cleanup(self, app):
+        if self.socket is not None:
+            with contextlib.suppress(Exception):
+                await self.socket.close()
         self._read_pool.shutdown(wait=True)
         for s in self._read_stores:
             with contextlib.suppress(Exception):
@@ -52,11 +93,17 @@ class GroupBridge:
     async def source(self, request):
         if request.headers.get("X-Self-ID") != self.account:
             raise web.HTTPForbidden()
-        if self.online:
+        if self._connecting or self.online:
             raise web.HTTPConflict()
+        self._connecting = True
+        conn_pending = {}
         socket = web.WebSocketResponse(heartbeat=30, max_msg_size=256 * 1024)
-        await socket.prepare(request)
-        self.socket = socket
+        try:
+            await socket.prepare(request)
+            self.socket = socket
+            self._conn_pending = conn_pending
+        finally:
+            self._connecting = False
         logging.info("QQ group send channel connected")
         try:
             async for packet in socket:
@@ -67,12 +114,14 @@ class GroupBridge:
                 except ValueError:
                     continue
                 if isinstance(result, dict):
-                    future = self.pending.get(str(result.get("echo", "")))
+                    future = conn_pending.get(str(result.get("echo", "")))
                     if future is not None and not future.done():
                         future.set_result(result)
         finally:
-            self.socket = None
-            for future in self.pending.values():
+            if self.socket is socket:
+                self.socket = None
+                self._conn_pending = {}
+            for future in list(conn_pending.values()):
                 if not future.done():
                     future.set_exception(ConnectionError("QQ disconnected"))
             logging.info("QQ group send channel disconnected")
@@ -91,13 +140,22 @@ class GroupBridge:
                 {key: image.get(key) for key in ("id", "state", "variant", "is_sticker", "relative_path")}
                 for image in row["images"]
             ]
-            messages.append({"id": row["id"], "ts": row["ts"], "mine": row["sender_uin"] == self.account,
-                             "sender": row["display_sender"],
-                             "text": "[已撤回]" if revoked else row["text"],
-                             "rich_text": "[已撤回]" if revoked else row.get("rich_text", row["text"]),
-                             "images": images})
-        return web.json_response({"name": self.group["name"], "id": self.group_id,
-                                  "messages": messages, "source_connected": self.online})
+            messages.append({
+                "id": row["id"],
+                "ts": row["ts"],
+                "mine": row["sender_uin"] == self.account,
+                "sender": row["display_sender"],
+                "text": "[已撤回]" if revoked else row["text"],
+                "rich_text": "[已撤回]" if revoked else row.get("rich_text", row["text"]),
+                "known_names": row.get("known_names", []),
+                "images": images,
+            })
+        return web.json_response({
+            "name": self.group["name"],
+            "id": self.group_id,
+            "messages": messages,
+            "source_connected": self.online,
+        })
 
     def image_path(self, image_id):
         return self._ro_store().db.execute(
@@ -125,20 +183,27 @@ class GroupBridge:
         text = body.get("text") if isinstance(body, dict) else None
         if not isinstance(text, str) or not text.strip() or len(text) > 2000 or body.get("group_id") != self.group_id:
             raise web.HTTPBadRequest(text="invalid message or group")
-        if not self.online:
+        sock = self.socket
+        pending_map = self._conn_pending
+        if sock is None or sock.closed:
             raise web.HTTPServiceUnavailable(text="QQ disconnected before send")
         echo = secrets.token_hex(16)
-        future = self.pending[echo] = asyncio.get_running_loop().create_future()
-        command = {"action": "send_group_msg", "echo": echo, "params": {
-            "group_id": int(self.group_id), "message": [{"type": "text", "data": {"text": text}}],
-        }}
+        future = pending_map[echo] = asyncio.get_running_loop().create_future()
+        command = {
+            "action": "send_group_msg",
+            "echo": echo,
+            "params": {
+                "group_id": int(self.group_id),
+                "message": [{"type": "text", "data": {"text": text}}],
+            },
+        }
         try:
-            await self.socket.send_json(command)
+            await sock.send_json(command)
             result = await asyncio.wait_for(future, 35)
-        except (RuntimeError, OSError, TimeoutError, asyncio.TimeoutError, aiohttp.ClientError):
+        except (RuntimeError, OSError, TimeoutError, asyncio.TimeoutError, aiohttp.ClientError, ConnectionError):
             raise web.HTTPBadGateway(text="send outcome unconfirmed")
         finally:
-            self.pending.pop(echo, None)
+            pending_map.pop(echo, None)
         data = result.get("data")
         if result.get("status") != "ok" or result.get("retcode") != 0 or not isinstance(data, dict) or data.get("message_id") is None:
             raise web.HTTPBadGateway(text="send outcome unconfirmed")

@@ -226,9 +226,10 @@ class _ReplyCard(_Surface):
 class Overlay:
     def __init__(self, on_fill, on_toggle_capture=None, on_target_change=None, result_of=None,
                  on_toggle_debug=None, on_language_changed=None, on_quick_analyze=None,
-                 on_archive_synced=None, on_archive_load_failed=None, on_view_changed=None,
-                 is_busy_of=None, can_auto_switch=None, on_follow_toggled=None,
-                 on_auto_persona=None, on_persona_changed=None):
+                 on_archive_synced=None, on_archive_load_failed=None, on_archive_fetch_done=None,
+                 on_view_changed=None, is_busy_of=None, can_auto_switch=None, on_follow_toggled=None,
+                 on_auto_persona=None, on_persona_changed=None,
+                 archive_config=None, moect_root=None):
         """result_of(会话名) → 那个会话上次的结果或 None；切着看别的会话时用它把旧结果放回来。
         on_target_change(会话名, 人名) → 用户在群里挑了回复对象。
         on_toggle_debug(开不开) → 开关调试视图那个独立窗口。"""
@@ -243,6 +244,9 @@ class Overlay:
         self.on_quick_analyze = on_quick_analyze
         self.on_archive_synced = on_archive_synced
         self.on_archive_load_failed = on_archive_load_failed
+        self.on_archive_fetch_done = on_archive_fetch_done
+        self._archive_config = archive_config
+        self._moect_root = moect_root
         self.on_view_changed = on_view_changed
         self.is_busy_of = is_busy_of
         self.can_auto_switch = can_auto_switch
@@ -392,8 +396,8 @@ class Overlay:
         search_row.setSpacing(6)
         self.searchEdit = SearchLineEdit()
         self.searchEdit.setClearButtonEnabled(True)
-        self.searchEdit.setPlaceholderText("搜索缓存会话（备注 / 昵称 / 群名 / 拼音 / 群号）")
-        self.searchEdit.setAccessibleName("搜索缓存会话")
+        bind(self.searchEdit, "搜索缓存会话（备注 / 昵称 / 群名 / 拼音 / 群号）", "setPlaceholderText")
+        bind(self.searchEdit, "搜索缓存会话", "setAccessibleName")
         self.searchEdit.setToolTip("输入备注、昵称、群名、拼音首字母、QQ号或「微信 关键词」直接检索全部后端会话；回车切换，Ctrl+回车直接生成建议")
         self.searchEdit.textChanged.connect(self._update_search_results)
         self.searchEdit.searchSignal.connect(self._update_search_results)
@@ -409,9 +413,9 @@ class Overlay:
         search_card_box.setSpacing(6)
         search_top = QHBoxLayout()
         search_top.setSpacing(6)
-        self.searchHint = _label("匹配会话（点击或回车切换 · Ctrl+回车直接分析）", 11, _MUTED)
+        self.searchHint = _tlabel("匹配会话（点击或回车切换 · Ctrl+回车直接分析）", 11, _MUTED)
         search_top.addWidget(self.searchHint, 1)
-        self.searchAnalyzeBtn = PrimaryPushButton("选定并分析")
+        self.searchAnalyzeBtn = bind(PrimaryPushButton(""), "选定并分析")
         self.searchAnalyzeBtn.setFixedHeight(26)
         self.searchAnalyzeBtn.clicked.connect(lambda: self._activate_selected_search_item(analyze_now=True))
         search_top.addWidget(self.searchAnalyzeBtn)
@@ -420,7 +424,7 @@ class Overlay:
         search_top.addWidget(close_search)
         search_card_box.addLayout(search_top)
         self.searchList = ListWidget(self.searchCard)
-        self.searchList.setAccessibleName("会话搜索结果")
+        bind(self.searchList, "搜索缓存会话", "setAccessibleName")
         self.searchList.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.searchList.itemClicked.connect(lambda item: self._on_search_item_activated(item, analyze_now=False))
         search_card_box.addWidget(self.searchList)
@@ -441,7 +445,7 @@ class Overlay:
         bind(self.chatBox, "选择会话；手动切换后自动取消“自动跟随”锁定查看，重勾即可恢复追踪", "setToolTip")
         self.chatBox.currentIndexChanged.connect(self._on_chat_selected)
         chat_row.addWidget(self.chatBox, 1)
-        self.followCheck = CheckBox("自动跟随")
+        self.followCheck = bind(CheckBox(""), "自动跟随")
         self.followCheck.setChecked(True)
         self.followCheck.setToolTip("开启：自动切到刚收到新消息的会话或当前前台窗口；关闭：固定停留在你手选的会话")
         self.followCheck.stateChanged.connect(self._on_follow_changed)
@@ -470,17 +474,19 @@ class Overlay:
 
         persona_row = QHBoxLayout()
         persona_row.setSpacing(6)
-        persona_prefix = _label("对象设定", 12, _MUTED)
+        persona_prefix = _tlabel("对象设定", 12, _MUTED)
         persona_prefix.setFixedWidth(56)
         persona_row.addWidget(persona_prefix)
-        self.personaBadge = _label("日常交流（非攻略）", 12, "#304c3c")
+        self.personaBadge = _tlabel("日常交流（非攻略）", 12, "#304c3c")
         persona_row.addWidget(self.personaBadge, 1)
-        self.autoPersonaBtn = PushButton("AI 概括关系")
+        self.autoPersonaBtn = bind(PushButton(""), "AI 概括关系")
         self.autoPersonaBtn.setFixedHeight(28)
-        self.autoPersonaBtn.setToolTip("调取本地数据库历史记录（早/中/近期抽样与统计），自动分析并保存你们的真实关系与你平时的说话口吻")
+        self.autoPersonaBtn.setToolTip(
+            "调取本地数据库早/中/近期最多 80 条记录与统计（受“发送前脱敏”开关保护），自动分析并保存真实关系与平时口吻"
+        )
         self.autoPersonaBtn.clicked.connect(self._trigger_auto_persona)
         persona_row.addWidget(self.autoPersonaBtn)
-        self.togglePersonaBtn = PushButton("编辑设定")
+        self.togglePersonaBtn = bind(PushButton(""), "编辑设定")
         self.togglePersonaBtn.setFixedHeight(28)
         self.togglePersonaBtn.clicked.connect(self._toggle_persona_card)
         persona_row.addWidget(self.togglePersonaBtn)
@@ -491,7 +497,7 @@ class Overlay:
         pbox.setContentsMargins(12, 10, 12, 10)
         pbox.setSpacing(8)
         ptop = QHBoxLayout()
-        self.personaCardTitle = _label("当前会话专属设定", 13, "#24382d", True)
+        self.personaCardTitle = _tlabel("当前会话专属设定", 13, "#24382d", True)
         ptop.addWidget(self.personaCardTitle, 1)
         close_persona = _tool(FIF.CLOSE, "收起人设面板", lambda: self.personaCard.hide(), self.personaCard)
         close_persona.setFixedSize(24, 24)
@@ -502,7 +508,7 @@ class Overlay:
         pbox.addWidget(self.personaStatsLabel)
         rel_row = QHBoxLayout()
         rel_row.setSpacing(8)
-        rel_lbl = _label("双方关系", 12, _MUTED)
+        rel_lbl = _tlabel("双方关系", 12, _MUTED)
         rel_lbl.setFixedWidth(56)
         rel_row.addWidget(rel_lbl)
         self.inlineRelationBox = ComboBox()
@@ -521,11 +527,11 @@ class Overlay:
         pbox.addWidget(self.inlineToneEdit)
         pbtns = QHBoxLayout()
         pbtns.setSpacing(8)
-        self.savePersonaBtn = PrimaryPushButton("保存设定")
+        self.savePersonaBtn = bind(PrimaryPushButton(""), "保存设定")
         self.savePersonaBtn.setFixedHeight(30)
         self.savePersonaBtn.clicked.connect(self._save_inline_persona)
         pbtns.addWidget(self.savePersonaBtn, 1)
-        self.resetPersonaBtn = PushButton("恢复默认")
+        self.resetPersonaBtn = bind(PushButton(""), "恢复默认")
         self.resetPersonaBtn.setFixedHeight(30)
         self.resetPersonaBtn.clicked.connect(self._reset_inline_persona)
         pbtns.addWidget(self.resetPersonaBtn)
@@ -537,8 +543,8 @@ class Overlay:
         body.addWidget(self.status)
         analyze_row = QHBoxLayout()
         analyze_row.setSpacing(8)
-        self.quickButton = PrimaryPushButton("立即生成建议")
-        self.quickButton.setToolTip("直接用当前会话最新上下文极速生成 3 条候选回复")
+        self.quickButton = bind(PrimaryPushButton(""), "立即生成建议")
+        bind(self.quickButton, "直接用当前会话最新上下文极速生成 3 条候选回复", "setToolTip")
         self.quickButton.clicked.connect(lambda: self.on_quick_analyze and self.on_quick_analyze())
         analyze_row.addWidget(self.quickButton, 1)
         body.addLayout(analyze_row)
@@ -546,11 +552,12 @@ class Overlay:
         self.progress.setFixedHeight(3)
         self.progress.hide()
         body.addWidget(self.progress)
-        self.qqGroup = QQGroupPane()
+        self.qqGroup = QQGroupPane(archive_config=self._archive_config, moect_root=self._moect_root)
         self.qqGroup.hide()
         self.qqGroup.conversations_listed.connect(self._on_archive_conversations)
         self.qqGroup.catalog_updated.connect(self._on_catalog_updated)
         self.qqGroup.conversation_synced.connect(self._on_archive_synced)
+        self.qqGroup.fetch_finished.connect(self._on_archive_fetch_finished)
         self.qqGroup.load_failed.connect(self._on_archive_load_failed)
         body.addWidget(self.qqGroup)
         self._register_group()
@@ -704,7 +711,7 @@ class Overlay:
             "开了以后群聊里可以选回复给谁，候选会针对 TA 写，填入时可带 @。关了就正常回复。"
         ))
         auto_row = QHBoxLayout()
-        auto_row.addWidget(_label("收到新消息时自动请求 AI 生成", 13), 1)
+        auto_row.addWidget(_tlabel("收到新消息时自动请求 AI 生成", 13), 1)
         self.autoSwitch = SwitchButton()
         bind(self.autoSwitch, "开", "setOnText")
         bind(self.autoSwitch, "关", "setOffText")
@@ -1153,6 +1160,18 @@ class Overlay:
     def auto_follow_enabled(self) -> bool:
         return self.followCheck.isChecked()
 
+    def profile_key_of(self, title: str | None = None) -> str | None:
+        t = title if title is not None else self._shown
+        if t and is_archived_chat(t):
+            return self.qqGroup.profile_key_for(t)
+        return None
+
+    def known_names_of(self, title: str | None = None) -> list[str]:
+        t = title if title is not None else self._shown
+        if t and is_archived_chat(t):
+            return self.qqGroup.known_names_for(t)
+        return []
+
     def is_chat_loading(self, title: str) -> bool:
         return bool(is_archived_chat(title) and self.qqGroup.is_loading(title))
 
@@ -1176,13 +1195,19 @@ class Overlay:
         if self._shown == title:
             self.quickButton.setEnabled(bool(rows))
         if rows:
-            last_her = next((t for w, t, _ in reversed(rows) if w == "her"), None)
+            last_her = next((r[1] for r in reversed(rows) if r[0] == "her"), None)
             if last_her:
                 self.hers[title] = last_her
                 if self._shown == title:
                     self._show_latest(last_her)
         if self.on_archive_synced:
             self.on_archive_synced(title, rows, incoming)
+
+    def _on_archive_fetch_finished(self, title: str, rows: list, ok: bool):
+        if self._shown == title:
+            self.quickButton.setEnabled(bool(rows))
+        if self.on_archive_fetch_done:
+            self.on_archive_fetch_done(title, rows, ok)
 
     def _on_archive_load_failed(self, title: str, reason: str):
         if self._shown == title:
@@ -1191,10 +1216,10 @@ class Overlay:
             self.on_archive_load_failed(title, reason)
 
     def _on_catalog_updated(self, total: int):
-        if total > 0:
+        if total > 0 and T("搜索缓存会话") == "搜索缓存会话":
             self.searchEdit.setPlaceholderText(f"搜索已缓存的 {total} 个微信/QQ会话（备注/昵称/拼音/群号）")
         if self.searchCard.isVisible() and self.searchEdit.text().strip():
-            self._update_search_results(self.searchEdit.text())
+            self._update_search_results(self.searchEdit.text(), preserve_selection=True)
 
     def _refresh_catalog(self):
         self.qqGroup.force_refresh_catalog()
@@ -1216,13 +1241,18 @@ class Overlay:
         except (OSError, ValueError, OverflowError):
             return ""
 
-    def _update_search_results(self, text: str = ""):
+    def _update_search_results(self, text: str = "", *, preserve_selection: bool = False):
         raw = text if isinstance(text, str) else self.searchEdit.text()
         query = (raw or "").strip()
         if not query:
             self.searchCard.hide()
             self.searchList.clear()
             return
+
+        prev_row = self.searchList.currentRow()
+        prev_item = self.searchList.currentItem()
+        prev_stable_key = prev_item.data(Qt.UserRole + 1) if (preserve_selection and prev_item is not None) else None
+
         matches = self.qqGroup.search_conversations(query, limit=30)
         q_tokens = query.lower().split()
         seen_titles = {m["title"] for m in matches}
@@ -1232,6 +1262,7 @@ class Overlay:
                 if all(tok in low for tok in q_tokens):
                     matches.append({
                         "title": ocr_title,
+                        "profile_key": f"ocr::{ocr_title}",
                         "display_name": ocr_title,
                         "platform": "ocr",
                         "kind": "chat",
@@ -1251,8 +1282,10 @@ class Overlay:
             self.searchCard.show()
             return
 
-        for entry in matches[:30]:
+        restored_row = -1
+        for idx, entry in enumerate(matches[:30]):
             title = entry["title"]
+            stable_key = entry.get("profile_key") or title
             t_str = self._format_search_time(entry.get("last_ts", 0))
             snip = " ".join(str(entry.get("summary") or "").split())
             if len(snip) > 18:
@@ -1260,6 +1293,7 @@ class Overlay:
             line = title + (f"  ·  {t_str}" if t_str else "") + (f"  ·  {snip}" if snip else "")
             item = QListWidgetItem(line)
             item.setData(Qt.UserRole, title)
+            item.setData(Qt.UserRole + 1, stable_key)
             tips = [title]
             if entry.get("peer_uin"):
                 tips.append(f"标识：{entry['peer_uin']}")
@@ -1267,9 +1301,23 @@ class Overlay:
                 tips.append(f"最近：{entry['summary'][:120]}")
             item.setToolTip("\n".join(tips))
             self.searchList.addItem(item)
+            if prev_stable_key and stable_key == prev_stable_key:
+                restored_row = idx
 
-        self.searchList.setCurrentRow(0)
-        self.searchAnalyzeBtn.setEnabled(True)
+        if preserve_selection and prev_stable_key:
+            if restored_row >= 0:
+                self.searchList.setCurrentRow(restored_row)
+                self.searchAnalyzeBtn.setEnabled(True)
+            elif prev_row > 0:
+                # User had navigated to a specific non-zero item that vanished; do not silently arm row 0
+                self.searchList.setCurrentRow(-1)
+                self.searchAnalyzeBtn.setEnabled(False)
+            else:
+                self.searchList.setCurrentRow(0)
+                self.searchAnalyzeBtn.setEnabled(True)
+        else:
+            self.searchList.setCurrentRow(0)
+            self.searchAnalyzeBtn.setEnabled(True)
         total_cached = self.qqGroup.catalog_count()
         self.searchHint.setText(f"找到 {len(matches)} 个会话（共缓存 {total_cached} 个 · 回车切换 · Ctrl+回车分析）")
         self.searchList.setFixedHeight(min(196, max(44, len(matches[:30]) * 36 + 8)))
@@ -1285,8 +1333,6 @@ class Overlay:
 
     def _activate_selected_search_item(self, analyze_now: bool = False) -> bool:
         item = self.searchList.currentItem()
-        if item is None and self.searchList.count() > 0:
-            item = self.searchList.item(0)
         if item is None:
             return False
         return self._on_search_item_activated(item, analyze_now=analyze_now)
@@ -1350,17 +1396,18 @@ class Overlay:
         self.autoPersonaBtn.setEnabled(has_chat)
         self.togglePersonaBtn.setEnabled(has_chat)
         if not has_chat:
-            self.personaBadge.setText("请先选择或搜索一个会话")
+            bind(self.personaBadge, "请先选择或搜索一个会话")
             self.personaBadge.setToolTip("")
             self.personaCard.hide()
             return
-        prof = settings.profile_of(title)
+        pkey = self.profile_key_of(title)
+        prof = settings.profile_of(title, profile_key=pkey)
         rel = str(prof.get("relation") or "").strip()
         bg = str(prof.get("background") or "").strip()
         tone = str(prof.get("my_tone") or "").strip()
         stats = str(prof.get("stats_note") or "").strip()
 
-        self.personaCardTitle.setText(f"专属设定 · {title[:22]}")
+        self.personaCardTitle.setText(f"{T('当前会话专属设定')} · {title[:22]}")
         rel_idx = settings.RELATION_TYPES.index(rel) if rel in settings.RELATION_TYPES else (
             len(settings.RELATION_TYPES) - 1 if rel else 0
         )
@@ -1376,9 +1423,11 @@ class Overlay:
             head = rel or ("日常群聊" if is_archived_group(title) else "自定义设定")
             snip = bg or tone
             badge = f"{head} · {snip[:18] + '…' if len(snip) > 18 else snip}" if snip else head
+            self.personaBadge.setText(badge)
         else:
-            badge = "日常群聊互动（非攻略）" if is_archived_group(title) else "日常朋友/熟人（非攻略）"
-        self.personaBadge.setText(badge)
+            default_key = "日常群聊互动（非攻略）" if is_archived_group(title) else "日常朋友/熟人（非攻略）"
+            bind(self.personaBadge, default_key)
+            badge = T(default_key)
         tips = [f"会话：{title}", f"关系：{rel or badge}"]
         if bg:
             tips.append(f"背景：{bg}")
@@ -1401,11 +1450,12 @@ class Overlay:
         title = self._shown
         if not title:
             return
+        pkey = self.profile_key_of(title)
         rel = settings.RELATION_TYPES[max(0, self.inlineRelationBox.currentIndex())]
         bg = self.inlineBackgroundEdit.toPlainText().strip()
         tone = self.inlineToneEdit.text().strip()
         try:
-            settings.save_profile(title, background=bg, relation=rel, my_tone=tone)
+            settings.save_profile(title, background=bg, relation=rel, my_tone=tone, profile_key=pkey)
         except ValueError as exc:
             self.set_status(str(exc), "warning")
             return
@@ -1420,7 +1470,8 @@ class Overlay:
         title = self._shown
         if not title:
             return
-        settings.clear_profile(title)
+        pkey = self.profile_key_of(title)
+        settings.clear_profile(title, profile_key=pkey)
         self._refresh_persona_ui()
         if self.on_persona_changed:
             self.on_persona_changed(title)
@@ -1436,7 +1487,7 @@ class Overlay:
 
     def set_persona_summarizing(self, running: bool):
         self.autoPersonaBtn.setEnabled(not running and bool(self._shown))
-        self.autoPersonaBtn.setText("概括中…" if running else "AI 概括关系")
+        bind(self.autoPersonaBtn, "概括中…" if running else "AI 概括关系")
 
     def apply_persona_summary(self, title: str):
         if title == self._shown:
@@ -1457,19 +1508,16 @@ class Overlay:
                 if self.qqGroup.fill_draft(candidate):
                     self.set_status("已填入群发送框（同时已复制），请核对后发送。", "success")
                 return
-            try:
-                self.on_fill(candidate)
-                self.set_status("已填入聊天框（同时已复制），请确认后发送。", "success")
-            except Exception:
-                app_label = "微信" if is_wechat_archived(self._shown) else "QQ"
-                self.set_status(f"已复制到剪贴板，切到{app_label}直接 Ctrl+V 粘贴发送。", "success")
+            # Archived private/WeChat chats have no bound window target: copy safely without blind HWND paste
+            app_label = "微信" if is_wechat_archived(self._shown) else "QQ"
+            self.set_status(f"已复制到剪贴板，切到{app_label}直接 Ctrl+V 粘贴发送。", "success")
             return
         self.app.clipboard().setText(candidate)
         try:
             self.on_fill(candidate)
         except Exception as e:
             import traceback
-            self.set_status("未能直接填入窗口，已复制到剪贴板，可 Ctrl+V 粘贴。", "warning")
+            self.set_status("未能直接填入窗口（或当前窗口非该会话），已复制到剪贴板，可 Ctrl+V 粘贴。", "warning")
             self.log(f"[填入失败] {type(e).__name__}: {e}")
             self.log(f"[填入失败堆栈] {' '.join(traceback.format_exc().split())[:300]}")
             return
@@ -1677,7 +1725,8 @@ class Overlay:
         """换正在看的会话：记录、对方最近说、条数、人设、上次的建议一起换过去。"""
         self._shown = title
         archived = is_archived_chat(title)
-        self.captureSwitch.setVisible(not archived)
+        # Keep captureSwitch accessible even when viewing archived chats so OCR windows (e.g. KakaoTalk) remain discoverable
+        self.captureSwitch.setVisible(True)
         self.qqGroup.setVisible(archived)
         if archived:
             self.qqGroup.set_active_chat(title)

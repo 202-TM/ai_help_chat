@@ -47,7 +47,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             thinking: bool = False, jev_provider: str = "typesafe",
             jev_model: str | None = None, api_key: str | None = None,
             redact_sensitive: bool = True, *, fast_mode: bool = False,
-            is_group: bool | None = None) -> dict:
+            is_group: bool | None = None,
+            known_names: list[str] | None = None) -> dict:
     """messages: [(from, text)] from ∈ {her, me}，最新一条在最后；
     群聊里可以带第三项 name（说这句话的人），单聊不带。
 
@@ -65,11 +66,18 @@ def analyze(messages: list, relationship: str, model: str | None = None,
     model = str(model or spec.default or "").strip()
     if not model:
         raise JevError(f"{spec.name} 需要先选择模型")
+    name_map: dict[str, str] = {}
     model_reply_to = reply_to
     if redact_sensitive:
-        messages, model_reply_to = redact_messages(messages, reply_to)
-        relationship = redact_text(relationship)
-        style = redact_text(style)
+        messages, model_reply_to = redact_messages(messages, reply_to, known_names=known_names, name_map_out=name_map)
+        relationship = redact_text(relationship, name_map=name_map)
+        style = redact_text(style, name_map=name_map)
+    else:
+        # Normalize any 4-tuple (who, text, sender, known_names) down to 2/3-tuple
+        messages = [
+            (m[:3] if (not isinstance(m, dict) and len(m) >= 3 and m[2]) else (m[:2] if not isinstance(m, dict) else m))
+            for m in messages
+        ]
     if fast_mode:
         is_grp = bool(is_group) if is_group is not None else bool(
             reply_to
@@ -126,7 +134,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
         raise JevError("起草结果没有可用候选回复")
 
     if len(candidates) >= 2:
-        questions = build_rank_question(candidates)
+        rank_cands = [redact_text(c, name_map=name_map) for c in candidates] if redact_sensitive else candidates
+        questions = build_rank_question(rank_cands)
         try:
             if used_jev:
                 second = ask(state, questions, timeout=timeout,

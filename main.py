@@ -3,6 +3,7 @@
 默认关闭新消息自动调 API（零自动 API 消耗），按需点“立即生成建议”或显式开启自动分析。
 """
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import multiprocessing
 import queue
@@ -34,6 +35,7 @@ _AUTO_COOLDOWN_SEC = 15.0
 _last_fg_probe = 0.0
 _last_fg_sig = None
 _last_active_archive_title = ""
+_LLM_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="llm-worker")
 
 
 def chat_of(title):
@@ -51,9 +53,17 @@ def is_chat_busy(title):
     return bool(chat_of(title)["busy"]) if chatapps.is_archived_chat(title) else bool(state["busy"] and title == state["chat"])
 
 
+def _sync_current_busy_ui():
+    cur = ov.current_chat()
+    ov.set_busy(is_chat_busy(cur))
+
+
 def conversation_is_current(title):
-    if chatapps.is_archived_chat(title):
-        return ov.current_chat() == title
+    if not title:
+        return False
+    shown = ov.current_chat()
+    if shown:
+        return shown == title
     return title == state["chat"]
 
 
@@ -82,12 +92,15 @@ def target_of(title):
 
 
 def fill_reply(text):
-    if state["hwnd"] is None:
+    shown = ov.current_chat()
+    if not shown or chatapps.is_archived_chat(shown) or not capture_on.is_set() or shown != state["chat"]:
+        raise RuntimeError(T("当前显示会话与采集窗口不一致，已仅复制到剪贴板"))
+    if state["hwnd"] is None or not ctypes.windll.user32.IsWindow(state["hwnd"]):
         raise RuntimeError(T("未找到聊天窗口，请确认已经打开"))
     if state["area"] is None:
         raise RuntimeError(T("输入区域尚不可用，请确认聊天窗口可见（不要最小化）"))
     if settings.reply_target() and ov.at_prefix_enabled():
-        target = target_of(ov.current_chat())
+        target = target_of(shown)
         if target:
             text = f"@{target} " + text
     fill(state["hwnd"], state["area"], text)
@@ -133,11 +146,6 @@ def on_view_changed(title):
         state["pending_quick_title"] = None
     if hasattr(ov, "set_persona_summarizing"):
         ov.set_persona_summarizing(title in summarizing_persona)
-    if chatapps.is_archived_chat(title):
-        if capture_on.is_set():
-            capture_on.clear()
-    elif getattr(ov, "captureSwitch", None) is not None and ov.captureSwitch.isChecked():
-        capture_on.set()
 
 
 def on_toggle_capture(on):
@@ -156,8 +164,9 @@ def on_toggle_capture(on):
     capture_on.set()
 
 
-def analyze_bg(msgs, title, revision, reply_to, cfg, is_group):
+def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names):
     try:
+        use_fast = not bool(cfg.get("has_jev_key"))
         out = analyze(
             msgs, cfg["relationship"],
             context=cfg["context"],
@@ -171,8 +180,9 @@ def analyze_bg(msgs, title, revision, reply_to, cfg, is_group):
             thinking=cfg["thinking"],
             jev_provider=cfg["jev_provider"],
             jev_model=cfg["jev_model"] or None,
-            fast_mode=True,
+            fast_mode=use_fast,
             is_group=is_group,
+            known_names=known_names,
         )
         results.put(("ok", out, title, revision))
     except Exception as e:
@@ -192,7 +202,8 @@ def start_analyze(title, msgs, *, silent=False):
     chat = chat_of(title)
     if chat["busy"] if archived else state["busy"]:
         return
-    cfg = settings.analysis_snapshot(title)
+    pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
+    cfg = settings.analysis_snapshot(title, profile_key=pkey)
     if not cfg["api_key"]:
         if not silent and conversation_is_current(title):
             ov.set_status(
@@ -209,11 +220,8 @@ def start_analyze(title, msgs, *, silent=False):
         ov.set_busy(True)
     is_group = chatapps.is_archived_group(title) if archived else bool(chat["senders"])
     reply_to = target_of(title) if settings.reply_target() else None
-    threading.Thread(
-        target=analyze_bg,
-        args=(list(msgs), title, chat["rev"], reply_to, cfg, is_group),
-        daemon=True,
-    ).start()
+    known_names = list(ov.known_names_of(title)) if hasattr(ov, "known_names_of") else []
+    _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group, known_names)
 
 
 def quick_analyze():
@@ -221,7 +229,8 @@ def quick_analyze():
     messages = list(chat_of(title)["history"]) if title else []
     if not messages:
         if title and chatapps.is_archived_chat(title) and getattr(ov, "is_chat_loading", lambda _t: False)(title) is True:
-            cfg = settings.analysis_snapshot(title)
+            pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
+            cfg = settings.analysis_snapshot(title, profile_key=pkey)
             if not cfg["api_key"]:
                 ov.set_status("请先在设置中配置模型密钥", "warning")
                 return
@@ -234,15 +243,29 @@ def quick_analyze():
     start_analyze(title, messages, silent=False)
 
 
+def _consume_pending_quick(title: str, rows: list, ok: bool) -> bool:
+    if state.get("pending_quick_title") != title:
+        return False
+    state["pending_quick_title"] = None
+    if not conversation_is_current(title):
+        return True
+    if ok and rows:
+        start_analyze(title, rows, silent=False)
+    else:
+        _sync_current_busy_ui()
+        if ok:
+            ov.set_status("该会话暂无可分析的文字消息", "warning")
+    return True
+
+
 def on_archive_synced(title, rows, incoming=False):
     global _last_active_archive_title
     chat = chat_of(title)
     old_rows = list(chat["history"])
-    queued_quick = (state.get("pending_quick_title") == title)
     was_current = conversation_is_current(title)
     if old_rows != rows:
         chat["history"] = deque(rows, maxlen=60)
-        chat["senders"] = list(dict.fromkeys(name for who, _, name in reversed(rows) if who == "her" and name))
+        chat["senders"] = list(dict.fromkeys(r[2] for r in reversed(rows) if r[0] == "her" and len(r) > 2 and r[2]))
         chat["rev"] += 1
         if chat["result"] is not None:
             chat["result"] = {**chat["result"], "stale": True}
@@ -250,15 +273,7 @@ def on_archive_synced(title, rows, incoming=False):
                 ov.invalidate_replies()
         ov.set_targets(title, chat["senders"], target_of(title))
 
-    if queued_quick:
-        state["pending_quick_title"] = None
-        if not conversation_is_current(title):
-            return
-        if rows:
-            start_analyze(title, rows, silent=False)
-        else:
-            ov.set_busy(False)
-            ov.set_status("该会话暂无可分析的文字消息", "warning")
+    if _consume_pending_quick(title, rows, True):
         return
 
     if old_rows == rows:
@@ -268,10 +283,11 @@ def on_archive_synced(title, rows, incoming=False):
         _last_active_archive_title = title
         if getattr(ov, "auto_follow_enabled", lambda: False)() is True and can_auto_switch():
             ov.select_chat(title)
-        if settings.auto_analyze() and was_current:
+        now_current = conversation_is_current(title)
+        if settings.auto_analyze() and now_current:
             earliest = last_auto_at.get(title, -999.0) + _AUTO_COOLDOWN_SEC
             pending_auto[title] = max(time.monotonic() + 2.5, earliest)
-        elif conversation_is_current(title) and not chat["busy"]:
+        elif now_current and not chat["busy"]:
             ov.set_status("收到新消息，需要时点“立即生成建议”即可")
     elif not has_her_tail:
         pending_auto.pop(title, None)
@@ -283,11 +299,15 @@ def on_archive_synced(title, rows, incoming=False):
         ov.set_status("已加载历史记录，点“立即生成建议”即可分析")
 
 
+def on_archive_fetch_done(title, rows, ok):
+    _consume_pending_quick(title, rows, ok)
+
+
 def on_archive_load_failed(title, reason=""):
     if state.get("pending_quick_title") == title:
         state["pending_quick_title"] = None
         if conversation_is_current(title):
-            ov.set_busy(False)
+            _sync_current_busy_ui()
             ov.set_status(reason or "读取会话历史记录失败，请稍后重试", "warning")
 
 
@@ -295,27 +315,19 @@ def on_persona_changed(title):
     if not title:
         return
     chat = chat_of(title)
+    chat["rev"] += 1
     if chat["result"] is not None:
         chat["result"] = {**chat["result"], "stale": True}
         if conversation_is_current(title) and not is_chat_busy(title):
             ov.invalidate_replies()
 
 
-def _persona_bg(title, cfg):
+def _persona_bg(title, pkey, start_rev, dossier_snapshot, cfg):
     try:
-        if chatapps.is_archived_chat(title) and hasattr(ov, "qqGroup"):
+        if dossier_snapshot is None:
             dossier = ov.qqGroup.build_relationship_dossier(title)
         else:
-            rows = list(chat_of(title)["history"])
-            samples = [f"{'me' if w == 'me' else (n or '对方')}: {t[:220]}" for w, t, n in rows[-60:] if t]
-            dossier = {
-                "title": title, "display_name": title, "remark": "", "nickname": "",
-                "is_group": bool(chat_of(title)["senders"]),
-                "total_messages": len(rows),
-                "my_messages": sum(1 for w, _, _ in rows if w == "me"),
-                "stats_note": f"当前已读取 {len(rows)} 条消息" if rows else "",
-                "samples": samples,
-            }
+            dossier = dossier_snapshot
         summary = summarize_relationship(
             dossier,
             relation_choices=settings.RELATION_TYPES,
@@ -323,30 +335,60 @@ def _persona_bg(title, cfg):
             model=cfg["model"] or None,
             key=cfg["api_key"],
             base_url=cfg["base_url"] or None,
+            redact_sensitive=cfg["redact_sensitive"],
         )
-        extras.put(("persona", summary, title))
+        extras.put(("persona", summary, title, pkey, start_rev))
     except Exception as exc:
-        extras.put(("persona_error", str(exc)[:180], title))
+        extras.put(("persona_error", str(exc)[:180], title, pkey, start_rev))
 
 
 def auto_summarize_persona(title=None):
     title = title or ov.current_chat() or state["chat"]
     if not title or title in summarizing_persona:
         return
-    cfg = settings.analysis_snapshot(title)
+    pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
+    cfg = settings.analysis_snapshot(title, profile_key=pkey)
     if not cfg["api_key"]:
         ov.set_status("请先在设置中配置模型密钥", "warning")
         return
+    start_rev = settings.profile_rev(title, profile_key=pkey)
+    dossier_snapshot = None
+    if not (chatapps.is_archived_chat(title) and hasattr(ov, "qqGroup")):
+        rows = list(chat_of(title)["history"])
+        is_grp = bool(chat_of(title)["senders"])
+        sample_rows = []
+        samples = []
+        knames = list(chat_of(title)["senders"])
+        for r in rows[-60:]:
+            w, t = r[0], r[1]
+            n = r[2] if len(r) > 2 else None
+            if not t:
+                continue
+            spk = "me" if w == "me" else (n or "对方")
+            samples.append(f"{spk}: {t[:220]}")
+            sample_rows.append((w, t[:220], n if (w != "me" and is_grp) else None))
+        dossier_snapshot = {
+            "title": title, "display_name": title, "remark": "", "nickname": "",
+            "is_group": is_grp,
+            "total_messages": len(rows),
+            "my_messages": sum(1 for r in rows if r[0] == "me"),
+            "stats_note": f"当前已读取 {len(rows)} 条消息" if rows else "",
+            "samples": samples,
+            "sample_rows": sample_rows,
+            "known_names": knames,
+        }
     summarizing_persona.add(title)
     ov.set_persona_summarizing(True)
     ov.set_status(f"正在从本地数据库抽样「{title}」的历史记录并概括双方关系…", "busy")
-    threading.Thread(target=_persona_bg, args=(title, cfg), daemon=True).start()
+    _LLM_POOL.submit(_persona_bg, title, pkey, start_rev, dossier_snapshot, cfg)
 
 
 def on_target_change(title, name):
     chat = chat_of(title)
     prev = chat.get("target")
     chat["target"] = name
+    if prev != name:
+        chat["rev"] += 1
     if chat["result"] is not None and prev != name:
         chat["result"] = {**chat["result"], "stale": True}
         if conversation_is_current(title) and not is_chat_busy(title):
@@ -466,13 +508,14 @@ def drain():
             continue
         if kind == "dead":
             state["area"] = None
+            state["busy"] = False
             for t_key, c in chats.items():
                 if not chatapps.is_archived_chat(t_key):
                     c["rev"] += 1
             state["rerun"] = None
             if not showing_archived:
                 ov.invalidate_replies()
-                ov.set_busy(False)
+                _sync_current_busy_ui()
             ov.set_capture(False, msg[1])
             ov.log(msg[1])
             if child is not None:
@@ -484,6 +527,8 @@ def drain():
         state["area"] = area
         chat = chat_of(title)
         chat["rev"] += 1
+        if chat["result"] is not None:
+            chat["result"] = {**chat["result"], "stale": True}
         if title == ov.current_chat():
             ov.invalidate_replies()
         for who, name, text in new:
@@ -502,13 +547,15 @@ def drain():
                 ov.set_status("已读取新消息，点“立即生成建议”即可")
             elif state["busy"]:
                 state["rerun"] = (title, msgs)
-                ov.set_busy(True)
+                if conversation_is_current(title):
+                    ov.set_busy(True)
             else:
                 start_analyze(title, msgs, silent=True)
         else:
             state["rerun"] = None
-            ov.set_busy(False)
-            ov.set_status("你已回复，等待对方的新消息")
+            _sync_current_busy_ui()
+            if conversation_is_current(title):
+                ov.set_status("你已回复，等待对方的新消息")
 
 
 def tick():
@@ -520,21 +567,29 @@ def tick():
             latest, url = update_result.get()
             ov.set_update(latest, url)
         while not extras.empty():
-            kind, payload, title = extras.get()
+            kind, payload, title, pkey, start_rev = extras.get()
             summarizing_persona.discard(title)
             if kind == "persona":
-                settings.save_profile(
+                rel_to_save = payload["relation"] if payload.get("relation_valid") else None
+                saved = settings.save_profile(
                     title,
                     background=payload["background"],
-                    relation=payload["relation"],
+                    relation=rel_to_save,
                     my_tone=payload["my_tone"],
                     stats_note=payload.get("stats_note", ""),
+                    profile_key=pkey,
+                    expected_rev=start_rev,
                 )
-                on_persona_changed(title)
-                if title == ov.current_chat():
+                if saved:
+                    on_persona_changed(title)
+                    if title == ov.current_chat():
+                        ov.set_persona_summarizing(False)
+                        ov.apply_persona_summary(title)
+                        label = rel_to_save or "已更新背景与口吻"
+                        ov.set_status(f"已自动概括并保存关系：{label}", "success")
+                elif title == ov.current_chat():
                     ov.set_persona_summarizing(False)
-                    ov.apply_persona_summary(title)
-                    ov.set_status(f"已自动概括并保存关系：{payload['relation']}", "success")
+                    ov.set_status("概括期间你已手动修改过该会话设定，已保留你的最新设定", "idle")
             elif title == ov.current_chat():
                 ov.set_persona_summarizing(False)
                 ov.set_status("关系概括失败：" + str(payload), "warning")
@@ -545,13 +600,16 @@ def tick():
                 chat["busy"] = False
                 visible = conversation_is_current(title)
                 if kind == "ok":
-                    chat["result"] = r
+                    is_stale = revision != chat["rev"]
+                    stored = {**r, "stale": True} if is_stale else r
+                    chat["result"] = stored
                     if visible:
-                        ov.show(r)
-                    if revision < chat["rev"] and visible:
-                        ov.set_status("已展示刚算好的建议（期间有新消息，需要可再点“立即生成建议”）", "success")
+                        ov.show(stored)
+                        if is_stale:
+                            ov.invalidate_replies()
+                            ov.set_status("刚生成的建议基于旧上下文，已标为上次建议；可再点“立即生成建议”", "warning")
                 elif visible:
-                    ov.set_busy(False)
+                    _sync_current_busy_ui()
                     ov.set_status(str(r)[:180], "error")
                 continue
             state["busy"] = False
@@ -559,18 +617,21 @@ def tick():
                 (t, msgs), state["rerun"] = state["rerun"], None
                 start_analyze(t, msgs, silent=True)
                 continue
+            visible = (title == ov.current_chat())
             if revision != chat_of(title)["rev"]:
-                ov.set_busy(False)
+                if visible:
+                    _sync_current_busy_ui()
                 continue
             if kind == "ok":
                 chat_of(title)["result"] = r
-                if title == ov.current_chat():
+                if visible:
                     ov.show(r)
                 else:
-                    ov.set_busy(False)
+                    _sync_current_busy_ui()
             else:
-                ov.set_busy(False)
-                ov.set_status("生成失败，请检查网络和服务设置；新消息到来后会重试。", "error")
+                if visible:
+                    _sync_current_busy_ui()
+                    ov.set_status("生成失败，请检查网络和服务设置；新消息到来后会重试。", "error")
                 ov.log(str(r))
     except Exception:
         traceback.print_exc()
@@ -593,6 +654,7 @@ if __name__ == "__main__":
         on_quick_analyze=quick_analyze,
         on_archive_synced=on_archive_synced,
         on_archive_load_failed=on_archive_load_failed,
+        on_archive_fetch_done=on_archive_fetch_done,
         on_view_changed=on_view_changed,
         is_busy_of=is_chat_busy,
         can_auto_switch=can_auto_switch,
@@ -612,7 +674,7 @@ if __name__ == "__main__":
             capture_on.set()
             child = spawn_worker()
     else:
-        ov.set_capture(False, "微信(Moect) 与 QQ 会话已通过本地数据库实时同步，无需屏幕截图")
+        ov.set_capture(False, "微信(Moect) 与 QQ 会话已通过本地数据库实时同步；如需屏幕采集其他软件可点右上角开启")
     if settings.debug_view():
         set_debug(True)
     if not settings.has_key():
@@ -625,5 +687,6 @@ if __name__ == "__main__":
         ov.run()
     finally:
         ov.shutdown()
+        _LLM_POOL.shutdown(wait=False, cancel_futures=True)
         if child is not None:
             child.terminate()

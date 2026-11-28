@@ -3,14 +3,12 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime
 import html
-import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
-import sys
 import time
 
 from PySide6.QtCore import QByteArray, QObject, Qt, QTimer, QUrl, Signal
@@ -30,6 +28,15 @@ from app.wechat_moect import MoectReader
 _IMAGE_TAG_RE = re.compile(r"\[图片#(\d+)\]")
 _RECENT_DROPDOWN_LIMIT = 40
 _CATALOG_LIMIT = 2000
+_STICKER_SUBTYPES = {"1", "2", "3", "7", "13"}
+
+
+def _is_valid_secret(value: str) -> bool:
+    s = str(value or "").strip()
+    if not s or len(s) < 4:
+        return False
+    up = s.upper()
+    return not (up.startswith("CHANGE_ME") or up.startswith("YOUR_") or "<" in s or ">" in s)
 
 
 class _OcrBridge(QObject):
@@ -38,12 +45,12 @@ class _OcrBridge(QObject):
 
 class _MoectBridge(QObject):
     convs_ready = Signal(list)
-    msgs_ready = Signal(str, object, bool)
+    msgs_ready = Signal(str, object, bool, object)
 
 
 class _QQLocalBridge(QObject):
     convs_ready = Signal(list, bool)
-    msgs_ready = Signal(str, object, bool)
+    msgs_ready = Signal(str, object, bool, object)
 
 
 def _populate_search_index(title: str, meta: dict) -> dict:
@@ -76,23 +83,189 @@ def _populate_search_index(title: str, meta: dict) -> dict:
     return meta
 
 
+def _enrich_qq_rows_readonly(db: sqlite3.Connection, rows: list[dict], account: str) -> list[dict]:
+    """Built-in read-only schema adapter for offline archive.sqlite3 (never imports code from data dir)."""
+    if not rows:
+        return rows
+    msg_ids = [m["id"] for m in rows]
+    marks = ",".join("?" for _ in msg_ids)
+    by_msg = {mid: [] for mid in msg_ids}
+    with contextlib.suppress(sqlite3.Error):
+        for r in db.execute(
+            f"SELECT message_id,id,state,relative_path,width,height,variant,error,metadata FROM attachments WHERE message_id IN ({marks}) ORDER BY message_id,ordinal",
+            msg_ids,
+        ):
+            item = dict(r)
+            meta_raw = item.pop("metadata", "{}")
+            try:
+                meta = json.loads(meta_raw) if meta_raw else {}
+            except ValueError:
+                meta = {}
+            summary = str(meta.get("summary") or "")
+            item["is_sticker"] = str(meta.get("sub_type", "")) in _STICKER_SUBTYPES or "表情" in summary
+            item["summary"] = summary
+            by_msg[item.pop("message_id")].append(item)
+
+    uin_names: dict[str, str] = {}
+    reply_keys = set()
+    parsed_segments = {}
+    for m in rows:
+        if m.get("sender_uin") and m.get("display_sender"):
+            uin_names.setdefault(str(m["sender_uin"]), str(m["display_sender"]))
+        raw_seg = m.pop("segments", "[]")
+        try:
+            segs = json.loads(raw_seg) if isinstance(raw_seg, str) else (raw_seg or [])
+        except ValueError:
+            segs = []
+        parsed_segments[m["id"]] = segs
+        for seg in segs:
+            if not isinstance(seg, dict):
+                continue
+            typ, d = seg.get("type"), seg.get("data") or {}
+            if typ == "at":
+                qq = str(d.get("qq") or "")
+                if qq and qq != "all" and qq not in uin_names and d.get("name"):
+                    uin_names[qq] = str(d["name"])
+            elif typ == "reply":
+                rid = str(d.get("id") or "")
+                if rid:
+                    reply_keys.add((m["kind"], m["peer"], rid))
+
+    missing_uins = {
+        str((seg.get("data") or {}).get("qq") or "")
+        for segs in parsed_segments.values()
+        for seg in segs if isinstance(seg, dict) and seg.get("type") == "at"
+    } - set(uin_names) - {"", "all"}
+    if missing_uins:
+        umarks = ",".join("?" for _ in missing_uins)
+        with contextlib.suppress(sqlite3.Error):
+            for r in db.execute(
+                f"SELECT uin,coalesce(nullif(remark,''),nullif(nickname,''),uin) name FROM contacts WHERE uin IN ({umarks})",
+                tuple(missing_uins),
+            ):
+                uin_names[str(r["uin"])] = str(r["name"])
+
+    reply_candidates: dict[tuple, list] = {}
+    if reply_keys:
+        by_scope: dict[tuple, list] = {}
+        for kind, peer, rid in reply_keys:
+            by_scope.setdefault((kind, peer), []).append(rid)
+        for (kind, peer), rids in by_scope.items():
+            rmarks = ",".join("?" for _ in rids)
+            sql = f"""SELECT a.protocol_id,m.ts,m.id,m.text,m.revoked,
+                coalesce(nullif(m.sender_name,''),nullif(p.remark,''),p.nickname,m.sender_uin) display_sender
+                FROM aliases a JOIN messages m ON m.id=a.message_id
+                LEFT JOIN contacts p ON p.uid=m.sender
+                WHERE a.protocol_id IN ({rmarks}) AND a.kind=? AND a.peer=? AND a.account=?
+                ORDER BY m.ts ASC, m.id ASC"""
+            with contextlib.suppress(sqlite3.Error):
+                for r in db.execute(sql, [*rids, kind, peer, account]):
+                    snippet = "[已撤回]" if r["revoked"] else " ".join(str(r["text"] or "").split())[:42]
+                    reply_candidates.setdefault((kind, peer, str(r["protocol_id"])), []).append(
+                        (int(r["ts"] or 0), str(r["display_sender"] or ""), snippet)
+                    )
+
+    labels = {
+        "image": "图片", "record": "语音", "video": "视频", "file": "文件",
+        "face": "表情", "reply": "引用", "forward": "合并转发",
+        "json": "卡片", "notice": "系统消息", "unknown": "未解析消息",
+    }
+    for m in rows:
+        m["images"] = by_msg.get(m["id"], [])
+        known_names = []
+        disp = str(m.get("display_sender") or "").strip()
+        if disp:
+            known_names.append(disp)
+        if m.get("revoked"):
+            m["rich_text"] = "[已撤回]"
+            m["known_names"] = known_names
+            continue
+        segs = parsed_segments.get(m["id"]) or []
+        if not segs:
+            m["rich_text"] = str(m.get("text") or "").replace("[图片#", "[图片 #")
+            m["known_names"] = known_names
+            continue
+        parts = []
+        img_idx = 0
+        m_ts = int(m.get("ts") or 0)
+        for seg in segs:
+            if not isinstance(seg, dict):
+                continue
+            typ, d = seg.get("type"), seg.get("data") or {}
+            if typ == "text":
+                parts.append(str(d.get("text", "")).replace("[图片#", "[图片 #"))
+            elif typ == "at":
+                qq = str(d.get("qq") or "")
+                if qq == "all":
+                    parts.append("@全体成员 ")
+                else:
+                    at_name = uin_names.get(qq, str(d.get("name") or qq)).strip()
+                    if at_name and at_name not in known_names:
+                        known_names.append(at_name)
+                    parts.append("@" + at_name + " ")
+            elif typ == "reply":
+                rid = str(d.get("id") or "")
+                cands = reply_candidates.get((m["kind"], m["peer"], rid)) or []
+                ref = None
+                for cand_ts, cand_sender, cand_snip in cands:
+                    if cand_ts <= m_ts:
+                        ref = (cand_sender, cand_snip)
+                if ref:
+                    if ref[0] and ref[0] not in known_names:
+                        known_names.append(ref[0])
+                    parts.append(f"[回复 {ref[0]}「{ref[1]}」] ")
+                elif d.get("text"):
+                    parts.append(f"[回复「{str(d['text'])[:42]}」] ")
+                else:
+                    parts.append("[引用] ")
+            elif typ == "image":
+                att = m["images"][img_idx] if img_idx < len(m["images"]) else None
+                img_idx += 1
+                summary = str(d.get("summary") or (att or {}).get("summary") or "").strip("[] ")
+                is_sticker = (
+                    (att and att.get("is_sticker"))
+                    or str(d.get("sub_type", "")) in _STICKER_SUBTYPES
+                    or "表情" in summary
+                )
+                if is_sticker:
+                    parts.append(f"[表情包:{summary}]" if summary and summary not in ("动画表情", "表情") else "[表情包]")
+                else:
+                    parts.append(f"[图片#{att['id']}]" if att else "[图片]")
+            elif typ == "markdown":
+                parts.append(str(d.get("content") or "[Markdown]"))
+            elif typ in ("json", "forward", "notice", "face"):
+                detail = str(d.get("text") or d.get("prompt") or d.get("title") or "").strip()
+                tag = labels.get(typ, typ)
+                parts.append(f"[{tag}:{detail[:60]}]" if detail else f"[{tag}]")
+            else:
+                parts.append("[" + labels.get(typ, typ or "消息") + "]")
+        m["rich_text"] = "".join(parts).strip() or str(m.get("text") or "")
+        m["known_names"] = known_names
+    return rows
+
+
 class QQGroupPane(QWidget):
     snapshot_changed = Signal()
     conversation_synced = Signal(str, list, bool)  # (title, rows, has_new_incoming)
-    conversations_listed = Signal(list)  # [recent_title, ...] (capped for fast ComboBox)
-    catalog_updated = Signal(int)  # total cached conversation count across platforms
-    load_failed = Signal(str, str)  # (title, reason)
+    fetch_finished = Signal(str, list, bool)       # (title, rows, ok) — always fires on fetch completion
+    conversations_listed = Signal(list)            # [recent_title, ...] (capped for fast ComboBox)
+    catalog_updated = Signal(int)                  # total cached conversation count across platforms
+    load_failed = Signal(str, str)                 # (title, reason)
 
-    def __init__(self, parent=None, archive_config=None):
+    def __init__(self, parent=None, archive_config=None, moect_root=None):
         super().__init__(parent)
+        bundled_root = (Path(__file__).resolve().parents[1] / "services" / "qq_chat_archive").resolve()
+        default_app_root = (Path.home() / "Apps" / "QQ-Chat-Archive").resolve()
+        self._trusted_service_roots = {bundled_root, default_app_root}
+
         if archive_config:
             archive_config = Path(archive_config)
         elif os.environ.get("AI_HELP_CHAT_QQ_ARCHIVE_CONFIG"):
             archive_config = Path(os.environ["AI_HELP_CHAT_QQ_ARCHIVE_CONFIG"])
         else:
-            bundled = Path(__file__).resolve().parents[1] / "services" / "qq_chat_archive" / "config.json"
-            archive_config = bundled if bundled.is_file() else (Path.home() / "Apps" / "QQ-Chat-Archive" / "config.json")
-        self.archive_root = archive_config.parent
+            bundled = bundled_root / "config.json"
+            archive_config = bundled if bundled.is_file() else (default_app_root / "config.json")
+        self.archive_root = archive_config.resolve().parent
         self.archive_db_path = self.archive_root / "data" / "archive.sqlite3"
 
         self.network = QNetworkAccessManager(self)
@@ -115,22 +288,23 @@ class QQGroupPane(QWidget):
         self.preview = None
 
         self._active_title = ARCHIVED_GROUP_CHAT
-        self._meta_by_title = {}  # title -> metadata + search index
-        self._title_by_scope = {}  # (platform, kind, peer) -> title
-        self._cached_msgs = {}  # title -> raw messages list
-        self._known_last_id = {}  # title -> last_message_id seen
-        self._known_sync_token = {}  # title -> state token (includes recalls & saved images)
+        self._meta_by_title = {}       # title -> metadata + search index
+        self._title_by_scope = {}      # (platform, account, kind, peer) -> title
+        self._cached_msgs = {}         # title -> raw messages list
+        self._known_last_id = {}       # title -> last_message_id seen in session/hot poll
+        self._fetched_last_id = {}     # title -> last_message_id covered by completed message fetch
+        self._known_sync_token = {}    # title -> state token (includes recalls & saved images)
         self._fetching_titles = set()
+        self._dirty_refetch = {}       # title -> (incoming, sync_live) queued while fetch was in flight
         self._bootstrapped = False
+        self._catalog_bootstrapped = False
         self._stopping = False
         self._qq_catalog_polling = False
         self._qq_catalog_ticks = 0
         self._qq_local_polling = False
         self._qq_local_stamp = None
-        self._qq_store_cls = None
-        self._qq_store_checked = False
 
-        self._ocr_cache = {}  # attachment_id -> str
+        self._ocr_cache = {}           # attachment_id -> str
         self._ocr_pending = set()
         self._ocr_engine = None
         self._ocr_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qq-img-ocr")
@@ -142,7 +316,7 @@ class QQGroupPane(QWidget):
         self._qq_local_signal.convs_ready.connect(self._on_qq_local_conversations)
         self._qq_local_signal.msgs_ready.connect(self._on_qq_local_messages)
 
-        self.moect = MoectReader()
+        self.moect = MoectReader(moect_root)
         self._moect_polling = False
         self._moect_bootstrapped = False
         self._moect_catalog_loaded = False
@@ -190,34 +364,91 @@ class QQGroupPane(QWidget):
 
         try:
             config = json.loads(archive_config.read_text(encoding="utf-8-sig"))
-            self.account = str(config.get("account") or "")
+            acct = str(config.get("account") or "").strip()
+            if acct and not acct.upper().startswith(("CHANGE_ME", "YOUR_")):
+                self.account = acct
             arch_port = int(config.get("port") or 0)
-            ui_token = str(config.get("ui_token") or "")
-            if 1 <= arch_port <= 65535 and ui_token:
+            ui_token = str(config.get("ui_token") or "").strip()
+            if self.account and 1 <= arch_port <= 65535 and _is_valid_secret(ui_token):
                 self.archive_base = f"http://127.0.0.1:{arch_port}"
                 self.archive_token = ui_token
             group = config.get("jev_group")
-            if isinstance(group, dict):
+            if self.account and isinstance(group, dict):
                 port = int(group.get("port") or 0)
-                if 1 <= port <= 65535 and group.get("token") and str(group.get("id", "")).isdigit():
+                gtok = str(group.get("token") or "").strip()
+                gid = str(group.get("id") or "").strip()
+                if 1 <= port <= 65535 and _is_valid_secret(gtok) and gid.isdigit():
                     self.settings = group
                     self.base = f"http://127.0.0.1:{port}/api/jev-group"
-                    scope = ("qq", "group", str(group["id"]))
+                    scope = ("qq", self.account, "group", gid)
                     self._title_by_scope[scope] = ARCHIVED_GROUP_CHAT
                     self._meta_by_title[ARCHIVED_GROUP_CHAT] = _populate_search_index(ARCHIVED_GROUP_CHAT, {
-                        "platform": "qq", "kind": "group", "peer": str(group["id"]),
-                        "peer_uin": str(group["id"]), "display_name": str(group.get("name") or "置顶群聊"),
+                        "platform": "qq",
+                        "account": self.account,
+                        "kind": "group",
+                        "peer": gid,
+                        "peer_uin": gid,
+                        "display_name": str(group.get("name") or "置顶群聊"),
                         "can_send": True,
                     })
         except (OSError, ValueError, TypeError, KeyError):
             pass
 
+        if not self.account and self.archive_db_path.is_file():
+            self.account = self._infer_single_db_account()
+
         if not self.configured:
             self.status.setText("尚未检测到 QQ 归档或 Moect 微信数据。")
 
+    def _infer_single_db_account(self) -> str:
+        """Allow offline DB read without config.json ONLY if the DB belongs to one unambiguous account."""
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=3)) as db:
+                accts = [
+                    str(r[0]).strip()
+                    for r in db.execute("SELECT DISTINCT account FROM conversations WHERE account IS NOT NULL AND trim(account)!='' LIMIT 2")
+                ]
+                return accts[0] if len(accts) == 1 else ""
+        except (OSError, sqlite3.Error):
+            return ""
+
     @property
     def configured(self) -> bool:
-        return bool(self.archive_base or self.settings or self.archive_db_path.is_file() or self.moect.configured)
+        has_qq = bool(self.archive_base or self.settings or (self.account and self.archive_db_path.is_file()))
+        return bool(has_qq or self.moect.configured)
+
+    def profile_key_for(self, title: str) -> str | None:
+        meta = self._meta_by_title.get(title)
+        if not meta:
+            return None
+        plat = str(meta.get("platform") or "qq")
+        acct = str(meta.get("account") or (self.moect.account_prefix if plat == "wechat" else self.account) or "default")
+        kind = str(meta.get("kind") or "private")
+        peer = str(meta.get("peer") or "")
+        return f"{plat}:{acct}:{kind}:{peer}" if peer else None
+
+    def known_names_for(self, title: str) -> list[str]:
+        source = self._cached_msgs.get(title)
+        if source is None and title == self._active_title:
+            source = self.messages
+        names: list[str] = []
+        meta = self._meta_by_title.get(title) or {}
+        if meta.get("kind") != "group":
+            for k in ("display_name", "remark", "nickname"):
+                v = str(meta.get(k) or "").strip()
+                if v and v not in names:
+                    names.append(v)
+        for msg in source or []:
+            if not isinstance(msg, dict):
+                continue
+            s = str(msg.get("sender") or "").strip()
+            if s and s not in ("我", "me", "对方", "群友") and s not in names:
+                names.append(s)
+            for kn in msg.get("known_names") or ():
+                ks = str(kn or "").strip()
+                if ks and ks not in ("我", "me", "对方", "群友", "全体成员") and ks not in names:
+                    names.append(ks)
+        return names
 
     def is_loading(self, title: str) -> bool:
         return bool(title and title in self._fetching_titles)
@@ -234,6 +465,8 @@ class QQGroupPane(QWidget):
         active_meta = self._meta_by_title.get(self._active_title, {})
         if active_meta.get("platform") == "qq" and self.archive_online:
             self._fetch_conversation_messages(self._active_title, sync_live=True)
+        elif active_meta.get("platform") == "wechat":
+            self._fetch_conversation_messages(self._active_title)
 
     def build_relationship_dossier(self, title: str) -> dict:
         """Read multi-epoch historical messages & statistics from local WeChat/QQ DB for AI relationship summary."""
@@ -248,62 +481,82 @@ class QQGroupPane(QWidget):
         min_ts = 0
         max_ts = 0
         samples = []
+        sample_rows = []
+        dossier_names: list[str] = []
         kind = str(meta.get("kind") or "private")
         peer = str(meta.get("peer") or "")
-        acct = self.account or None
+        acct = str(meta.get("account") or self.account or "").strip()
 
-        if peer and self.archive_db_path.is_file():
+        def _track(nm: str):
+            s = (nm or "").strip()
+            if s and s not in ("me", "我", "对方", "群友", "全体成员") and s not in dossier_names:
+                dossier_names.append(s)
+
+        for k in ("display_name", "remark", "nickname"):
+            if not is_group:
+                _track(str(meta.get(k) or ""))
+
+        if peer and acct and self.archive_db_path.is_file():
             try:
-                with contextlib.closing(sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=5)) as db:
+                with contextlib.closing(
+                    sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=5, isolation_level=None)
+                ) as db:
                     db.row_factory = sqlite3.Row
-                    where = "kind=? AND peer=? AND revoked=0"
-                    params = [kind, peer]
-                    if acct:
-                        where = "account=? AND " + where
+                    db.execute("BEGIN DEFERRED")
+                    try:
+                        where = "account=? AND kind=? AND peer=? AND revoked=0"
                         params = [acct, kind, peer]
-                    stat_row = db.execute(
-                        f"SELECT count(*), min(ts), max(ts) FROM messages WHERE {where}",
-                        params,
-                    ).fetchone()
-                    total_msgs = int(stat_row[0] or 0) if stat_row else 0
-                    min_ts = int(stat_row[1] or 0) if stat_row else 0
-                    max_ts = int(stat_row[2] or 0) if stat_row else 0
-                    if total_msgs > 0 and self.account:
-                        my_msgs = int(db.execute(
-                            f"SELECT count(*) FROM messages WHERE {where} AND sender_uin=?",
-                            [*params, self.account],
-                        ).fetchone()[0] or 0)
+                        stat_row = db.execute(
+                            f"SELECT count(*), min(ts), max(ts) FROM messages WHERE {where}",
+                            params,
+                        ).fetchone()
+                        total_msgs = int(stat_row[0] or 0) if stat_row else 0
+                        min_ts = int(stat_row[1] or 0) if stat_row else 0
+                        max_ts = int(stat_row[2] or 0) if stat_row else 0
+                        if total_msgs > 0:
+                            my_msgs = int(db.execute(
+                                f"SELECT count(*) FROM messages WHERE {where} AND sender_uin=?",
+                                [*params, acct],
+                            ).fetchone()[0] or 0)
 
-                    base_sql = f"""SELECT m.id, m.ts, m.sender_uin, m.text,
-                                   coalesce(nullif(m.sender_name,''), nullif(p.remark,''), p.nickname, m.sender_uin) display_sender
-                                   FROM messages m LEFT JOIN contacts p ON p.uid=m.sender
-                                   WHERE {where} AND trim(m.text) != ''"""
-                    early_r = db.execute(f"{base_sql} ORDER BY m.ts ASC, m.id ASC LIMIT 22", params).fetchall()
-                    recent_r = db.execute(f"{base_sql} ORDER BY m.ts DESC, m.id DESC LIMIT 55", params).fetchall()
-                    mid_r = []
-                    if total_msgs > 90:
-                        mid_r = db.execute(
-                            f"{base_sql} ORDER BY m.ts ASC, m.id ASC LIMIT 25 OFFSET ?",
-                            [*params, total_msgs // 2],
-                        ).fetchall()
+                        base_sql = """SELECT m.*,
+                                       coalesce(nullif(m.sender_name,''), nullif(p.remark,''), p.nickname, m.sender_uin) display_sender
+                                       FROM messages m LEFT JOIN contacts p ON p.uid=m.sender
+                                       WHERE m.account=? AND m.kind=? AND m.peer=? AND m.revoked=0 AND trim(m.text) != ''"""
+                        early_r = [dict(r) for r in db.execute(f"{base_sql} ORDER BY m.ts ASC, m.id ASC LIMIT 22", params)]
+                        recent_r = [dict(r) for r in db.execute(f"{base_sql} ORDER BY m.ts DESC, m.id DESC LIMIT 55", params)]
+                        mid_r = []
+                        if total_msgs > 90:
+                            mid_r = [dict(r) for r in db.execute(
+                                f"{base_sql} ORDER BY m.ts ASC, m.id ASC LIMIT 25 OFFSET ?",
+                                [*params, total_msgs // 2],
+                            )]
+                        combined = _enrich_qq_rows_readonly(db, early_r + mid_r + list(reversed(recent_r)), acct)
+                    finally:
+                        with contextlib.suppress(sqlite3.Error):
+                            db.execute("ROLLBACK")
                     dedup = {}
-                    for r in early_r + mid_r + list(reversed(recent_r)):
-                        txt = " ".join(str(r["text"] or "").splitlines()).strip()
-                        if not txt or txt in ("[图片]", "[表情]", "[动画表情]", "[语音]"):
+                    for r in combined:
+                        txt = " ".join(str(r.get("rich_text") or r.get("text") or "").splitlines()).strip()
+                        if not txt or txt in ("[图片]", "[表情]", "[动画表情]", "[表情包]", "[语音]", "[已撤回]"):
                             continue
-                        mine = bool(self.account and str(r["sender_uin"] or "") == self.account)
-                        spk = "me" if mine else (str(r["display_sender"] or "群友") if is_group else "对方")
-                        ts_val = int(r["ts"] or 0)
-                        dedup[int(r["id"])] = (ts_val, spk, txt[:220])
+                        for kn in r.get("known_names") or ():
+                            _track(str(kn))
+                        mine = bool(str(r.get("sender_uin") or "") == acct)
+                        spk = "me" if mine else (str(r.get("display_sender") or "群友") if is_group else "对方")
+                        if is_group and not mine:
+                            _track(spk)
+                        ts_val = int(r.get("ts") or 0)
+                        dedup[int(r["id"])] = (ts_val, mine, spk, txt[:220])
                     ordered = [dedup[k] for k in sorted(dedup, key=lambda k: (dedup[k][0], k))]
                     if len(ordered) > 80:
                         picked = ordered[:15] + ordered[len(ordered) // 2 - 10 : len(ordered) // 2 + 10] + ordered[-45:]
                     else:
                         picked = ordered
-                    samples = [
-                        f"[{datetime.fromtimestamp(ts).strftime('%Y-%m-%d') if ts > 0 else ''}] {spk}: {txt}"
-                        for ts, spk, txt in picked
-                    ]
+                    for ts, mine, spk, txt in picked:
+                        date_tag = f"[{datetime.fromtimestamp(ts).strftime('%Y-%m')}] " if ts > 0 else ""
+                        samples.append(f"{date_tag}{spk}: {txt}")
+                        sample_rows.append(("me" if mine else "her", f"{date_tag}{txt}", (None if mine or not is_group else spk)))
             except (OSError, sqlite3.Error):
                 pass
 
@@ -315,12 +568,19 @@ class QQGroupPane(QWidget):
                 txt = self._format_row_text(m)
                 if not txt:
                     continue
-                spk = "me" if m.get("mine") else (str(m.get("sender") or "群友") if is_group else "对方")
+                for kn in m.get("known_names") or ():
+                    _track(str(kn))
+                mine = bool(m.get("mine"))
+                spk = "me" if mine else (str(m.get("sender") or "群友") if is_group else "对方")
+                if is_group and not mine:
+                    _track(spk)
                 ts_val = int(m.get("ts") or 0)
                 if ts_val > 0:
                     min_ts = ts_val if min_ts == 0 else min(min_ts, ts_val)
                     max_ts = max(max_ts, ts_val)
-                samples.append(f"[{datetime.fromtimestamp(ts_val).strftime('%Y-%m-%d') if ts_val > 0 else ''}] {spk}: {txt[:220]}")
+                date_tag = f"[{datetime.fromtimestamp(ts_val).strftime('%Y-%m')}] " if ts_val > 0 else ""
+                samples.append(f"{date_tag}{spk}: {txt[:220]}")
+                sample_rows.append(("me" if mine else "her", f"{date_tag}{txt[:220]}", (None if mine or not is_group else spk)))
 
         stats_note = ""
         if total_msgs > 0:
@@ -339,6 +599,8 @@ class QQGroupPane(QWidget):
             "my_messages": my_msgs,
             "stats_note": stats_note,
             "samples": samples,
+            "sample_rows": sample_rows,
+            "known_names": dossier_names,
         }
 
     def search_conversations(self, query: str = "", limit: int = 30) -> list[dict]:
@@ -375,6 +637,7 @@ class QQGroupPane(QWidget):
         for _, _, _, title, meta in scored[: max(1, limit)]:
             out.append({
                 "title": title,
+                "profile_key": self.profile_key_for(title) or title,
                 "display_name": str(meta.get("display_name") or title),
                 "platform": str(meta.get("platform") or "qq"),
                 "kind": str(meta.get("kind") or "private"),
@@ -396,15 +659,21 @@ class QQGroupPane(QWidget):
         meta = self._meta_by_title[title]
         self.send_box.setVisible(bool(meta.get("can_send") and self.settings))
         cached = self._cached_msgs.get(title)
+        dirty_cache = (
+            title in self._known_last_id
+            and self._fetched_last_id.get(title) != self._known_last_id.get(title)
+        )
         if cached is not None:
             self.render_messages(cached, meta)
             if meta.get("platform") == "qq" and self.archive_online:
                 self._fetch_conversation_messages(title, sync_live=True)
+            elif dirty_cache:
+                self._fetch_conversation_messages(title)
         else:
             self.messages = None
             self.history.clear()
             self.status.setText(f"正在读取「{meta['display_name']}」的消息…")
-            self._fetch_conversation_messages(title, sync_live=True)
+            self._fetch_conversation_messages(title, sync_live=(meta.get("platform") == "qq"))
 
     def match_window_title(self, win_title: str, proc_name: str = "") -> str | None:
         """Match a foreground QQ/WeChat window title against known archived conversations."""
@@ -447,14 +716,15 @@ class QQGroupPane(QWidget):
         return best_title
 
     def shutdown(self):
-        """Stop timers, cancel background pools, and clean up Moect cache."""
+        """Stop timers, drain background pools safely, and clean up Moect cache."""
         if self._stopping:
             return
         self._stopping = True
         self.timer.stop()
         self._ocr_pool.shutdown(wait=False, cancel_futures=True)
-        self._moect_pool.shutdown(wait=False, cancel_futures=True)
         self._qq_local_pool.shutdown(wait=False, cancel_futures=True)
+        # Wait briefly for any active WeChat read to release SQLite handles before cleaning cache dir
+        self._moect_pool.shutdown(wait=True, cancel_futures=True)
         self.moect.close()
 
     def showEvent(self, event):
@@ -468,8 +738,10 @@ class QQGroupPane(QWidget):
 
     def _http(self, url: str, token: str, callback, payload=None):
         request = QNetworkRequest(QUrl(url))
-        request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
-                             QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
+        request.setAttribute(
+            QNetworkRequest.Attribute.RedirectPolicyAttribute,
+            QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
+        )
         request.setRawHeader(b"Authorization", b"Bearer " + token.encode("ascii"))
         if payload is None:
             request.setTransferTimeout(5000)
@@ -523,7 +795,7 @@ class QQGroupPane(QWidget):
                 self._http(f"http://127.0.0.1:{self.settings['port']}/health", self.settings["token"], self._on_bridge_health)
             if self.archive_online and not self.archive_source_online:
                 self._http(f"{self.archive_base}/health", self.archive_token, self._on_archive_health)
-        elif self.archive_db_path.is_file():
+        elif self.account and self.archive_db_path.is_file():
             self._schedule_qq_local_poll()
         elif self.settings:
             self.polling = True
@@ -541,33 +813,6 @@ class QQGroupPane(QWidget):
         if not self._stopping:
             self._moect_signal.convs_ready.emit(convs)
 
-    def _load_qq_store_cls(self):
-        if self._qq_store_checked:
-            return self._qq_store_cls
-        self._qq_store_checked = True
-        store_file = self.archive_root / "store.py"
-        model_file = self.archive_root / "model.py"
-        if not store_file.is_file() or not model_file.is_file():
-            return None
-        saved_model = sys.modules.get("model")
-        try:
-            mspec = importlib.util.spec_from_file_location("_qq_archive_model", model_file)
-            mmod = importlib.util.module_from_spec(mspec)
-            mspec.loader.exec_module(mmod)
-            sys.modules["model"] = mmod
-            sspec = importlib.util.spec_from_file_location("_qq_archive_store", store_file)
-            smod = importlib.util.module_from_spec(sspec)
-            sspec.loader.exec_module(smod)
-            self._qq_store_cls = getattr(smod, "Store", None)
-        except Exception:
-            self._qq_store_cls = None
-        finally:
-            if saved_model is None:
-                sys.modules.pop("model", None)
-            else:
-                sys.modules["model"] = saved_model
-        return self._qq_store_cls
-
     def _qq_db_stamp(self):
         try:
             if not self.archive_db_path.is_file():
@@ -580,7 +825,7 @@ class QQGroupPane(QWidget):
             return None
 
     def _schedule_qq_local_poll(self):
-        if self._qq_local_polling or self._stopping or not self.archive_db_path.is_file():
+        if self._qq_local_polling or self._stopping or not self.account or not self.archive_db_path.is_file():
             return
         stamp = self._qq_db_stamp()
         if stamp is None or stamp == self._qq_local_stamp:
@@ -589,40 +834,39 @@ class QQGroupPane(QWidget):
         self._qq_local_pool.submit(self._poll_qq_local_worker, stamp)
 
     def _poll_qq_local_worker(self, stamp):
-        if self._stopping:
+        if self._stopping or not self.account:
             return
         rows = []
-        store_cls = self._load_qq_store_cls()
-        acct = self.account or None
+        acct = self.account
         try:
-            if store_cls is not None:
-                store = store_cls(self.archive_db_path, read_only=True)
+            with contextlib.closing(
+                sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=5, isolation_level=None)
+            ) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN DEFERRED")
                 try:
-                    top_hot = {
-                        (c["kind"], str(c["peer"])): c
-                        for c in store.conversations(limit=30, account=acct, with_latest=True)
-                    }
-                    all_convs = store.conversations(limit=_CATALOG_LIMIT, account=acct, with_latest=False)
-                    for c in all_convs:
-                        hot = top_hot.get((c["kind"], str(c["peer"])))
-                        if hot:
-                            c.update(hot)
-                    rows = all_convs
-                finally:
-                    store.close()
-            else:
-                with contextlib.closing(sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=5)) as db:
-                    db.row_factory = sqlite3.Row
                     sql = """SELECT c.*, coalesce(p.remark,'') remark, coalesce(p.nickname,'') nickname,
                              coalesce(nullif(c.title,''), nullif(p.remark,''), p.nickname, c.peer_uin) display_name
-                             FROM conversations c LEFT JOIN contacts p ON c.peer=p.uid"""
-                    params = []
-                    if acct:
-                        sql += " WHERE c.account=?"
-                        params.append(acct)
-                    sql += " ORDER BY c.last_ts DESC LIMIT ?"
-                    params.append(_CATALOG_LIMIT)
-                    rows = [dict(r) for r in db.execute(sql, params)]
+                             FROM conversations c LEFT JOIN contacts p ON c.peer=p.uid
+                             WHERE c.account=? ORDER BY c.last_ts DESC LIMIT ?"""
+                    rows = [dict(r) for r in db.execute(sql, (acct, _CATALOG_LIMIT))]
+                    for c in rows[:30]:
+                        last = db.execute(
+                            """SELECT m.id, m.sender_uin, m.sender_name, m.ts, m.text, m.revoked,
+                               coalesce(nullif(m.sender_name,''), nullif(p.remark,''), p.nickname, m.sender_uin) display_sender
+                               FROM messages m LEFT JOIN contacts p ON p.uid=m.sender
+                               WHERE m.account=? AND m.kind=? AND m.peer=? ORDER BY m.ts DESC, m.id DESC LIMIT 1""",
+                            (acct, c["kind"], c["peer"]),
+                        ).fetchone()
+                        if last:
+                            c["last_message_id"] = last["id"]
+                            c["last_sender_uin"] = last["sender_uin"]
+                            c["last_sender"] = last["display_sender"]
+                            c["last_text"] = "[已撤回]" if last["revoked"] else last["text"]
+                            c["sync_token"] = f"{last['id']}:{int(last['revoked'])}"
+                finally:
+                    with contextlib.suppress(sqlite3.Error):
+                        db.execute("ROLLBACK")
         except Exception:
             rows = []
         if rows:
@@ -644,6 +888,9 @@ class QQGroupPane(QWidget):
             self.conversations_listed.emit(ordered)
 
     def _on_bridge_health(self, code, data):
+        if code in (None, 0):
+            self._ensure_archive_service_running(bridge_only=True)
+            return
         if code == 200:
             try:
                 body = json.loads(bytes(data))
@@ -667,8 +914,11 @@ class QQGroupPane(QWidget):
             if meta.get("platform") == "qq":
                 self._fetch_conversation_messages(self._active_title, sync_live=True)
 
-    def _ensure_archive_service_running(self):
-        if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self._stopping or not self.archive_base:
+    def _ensure_archive_service_running(self, *, bridge_only: bool = False):
+        """Auto-start local archive/bridge ONLY from trusted installation roots on connection-refused."""
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self._stopping:
+            return
+        if self.archive_root not in self._trusted_service_roots:
             return
         now = time.monotonic()
         if now - self._last_autostart_at < 30.0:
@@ -678,39 +928,58 @@ class QQGroupPane(QWidget):
         if not py_exe.is_file() or not arch_script.is_file():
             return
         self._last_autostart_at = now
+        lock_file = self.archive_root / "startup.lock"
+        fh = None
+        try:
+            fh = lock_file.open("a+b")
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            if fh is not None:
+                with contextlib.suppress(OSError):
+                    fh.close()
+            return
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
         try:
-            out_log = (self.archive_root / "service.stdout.log").open("ab")
-            err_log = (self.archive_root / "service.stderr.log").open("ab")
-            proc = subprocess.Popen(
-                [str(py_exe), "-B", "-u", "archive.py", "serve"],
-                cwd=str(self.archive_root),
-                stdout=out_log,
-                stderr=err_log,
-                creationflags=flags,
-            )
-            out_log.close()
-            err_log.close()
-            with contextlib.suppress(OSError):
-                (self.archive_root / "service.pid").write_text(str(proc.pid), encoding="utf-8")
+            if not bridge_only and self.archive_base:
+                with (self.archive_root / "service.stdout.log").open("ab") as out_log, (
+                    self.archive_root / "service.stderr.log"
+                ).open("ab") as err_log:
+                    subprocess.Popen(
+                        [str(py_exe), "-B", "-u", "archive.py", "serve"],
+                        cwd=str(self.archive_root),
+                        stdout=out_log,
+                        stderr=err_log,
+                        creationflags=flags,
+                    )
             bridge_script = self.archive_root / "group_bridge.py"
             if self.settings and bridge_script.is_file():
-                b_out = (self.archive_root / "group-bridge.stdout.log").open("ab")
-                b_err = (self.archive_root / "group-bridge.stderr.log").open("ab")
-                subprocess.Popen(
-                    [str(py_exe), "-B", "-u", "group_bridge.py"],
-                    cwd=str(self.archive_root),
-                    stdout=b_out,
-                    stderr=b_err,
-                    creationflags=flags,
-                )
-                b_out.close()
-                b_err.close()
+                with (self.archive_root / "group-bridge.stdout.log").open("ab") as b_out, (
+                    self.archive_root / "group-bridge.stderr.log"
+                ).open("ab") as b_err:
+                    subprocess.Popen(
+                        [str(py_exe), "-B", "-u", "group_bridge.py"],
+                        cwd=str(self.archive_root),
+                        stdout=b_out,
+                        stderr=b_err,
+                        creationflags=flags,
+                    )
         except OSError:
             pass
+        finally:
+            if fh is not None:
+                with contextlib.suppress(OSError):
+                    if os.name == "nt":
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    fh.close()
 
     def _assign_title(self, conv: dict, platform: str = "qq") -> str:
-        scope = (platform, conv["kind"], str(conv["peer"]))
+        acct = str(conv.get("account") or (self.moect.account_prefix if platform == "wechat" else self.account) or "")
+        scope = (platform, acct, conv["kind"], str(conv["peer"]))
         if scope in self._title_by_scope:
             return self._title_by_scope[scope]
         if platform == "qq" and self.settings and conv["kind"] == "group" and str(conv.get("peer_uin")) == str(self.settings["id"]):
@@ -742,6 +1011,7 @@ class QQGroupPane(QWidget):
         self._moect_catalog_loaded = True
         first_boot = not self._moect_bootstrapped
         to_fetch = []
+        acct = self.moect.account_prefix or "wechat"
         for conv in rows:
             if not isinstance(conv, dict) or conv.get("kind") not in ("group", "private"):
                 continue
@@ -749,6 +1019,7 @@ class QQGroupPane(QWidget):
             meta = self._meta_by_title.get(title, {})
             meta.update({
                 "platform": "wechat",
+                "account": str(conv.get("account") or acct),
                 "kind": conv["kind"],
                 "peer": str(conv["peer"]),
                 "peer_uin": str(conv["peer"]),
@@ -782,11 +1053,15 @@ class QQGroupPane(QWidget):
         for conv in rows:
             if not isinstance(conv, dict) or conv.get("kind") not in ("group", "private"):
                 continue
+            conv_acct = str(conv.get("account") or self.account or "")
+            if self.account and conv_acct and conv_acct != self.account:
+                continue
             title = self._assign_title(conv, platform="qq")
             can_send = bool(self.settings and title == ARCHIVED_GROUP_CHAT)
             meta = self._meta_by_title.get(title, {})
             meta.update({
                 "platform": "qq",
+                "account": conv_acct,
                 "kind": conv["kind"],
                 "peer": str(conv["peer"]),
                 "peer_uin": str(conv.get("peer_uin") or conv["peer"]),
@@ -800,6 +1075,7 @@ class QQGroupPane(QWidget):
             _populate_search_index(title, meta)
             self._meta_by_title[title] = meta
             changed = True
+        self._catalog_bootstrapped = True
         if changed:
             self._emit_merged_titles()
 
@@ -828,11 +1104,19 @@ class QQGroupPane(QWidget):
         for conv in rows:
             if not isinstance(conv, dict) or conv.get("kind") not in ("group", "private"):
                 continue
+            conv_acct = str(conv.get("account") or self.account or "")
+            if self.account and conv_acct and conv_acct != self.account:
+                continue
             title = self._assign_title(conv, platform="qq")
             can_send = bool(self.settings and title == ARCHIVED_GROUP_CHAT)
-            meta = self._meta_by_title.get(title, {})
+            existed_in_catalog = title in self._meta_by_title
+            prev_meta = self._meta_by_title.get(title, {})
+            prev_catalog_ts = int(prev_meta.get("last_ts") or 0)
+            new_ts = int(conv.get("last_ts") or 0)
+            meta = dict(prev_meta)
             meta.update({
                 "platform": "qq",
+                "account": conv_acct,
                 "kind": conv["kind"],
                 "peer": str(conv["peer"]),
                 "peer_uin": str(conv.get("peer_uin") or conv["peer"]),
@@ -840,7 +1124,7 @@ class QQGroupPane(QWidget):
                 "remark": str(conv.get("remark") or meta.get("remark") or ""),
                 "nickname": str(conv.get("nickname") or meta.get("nickname") or ""),
                 "summary": str(conv.get("last_text") or meta.get("summary") or ""),
-                "last_ts": int(conv.get("last_ts") or 0),
+                "last_ts": new_ts,
                 "can_send": can_send,
             })
             _populate_search_index(title, meta)
@@ -857,8 +1141,22 @@ class QQGroupPane(QWidget):
             prev_tok = self._known_sync_token.get(title)
             self._known_last_id[title] = last_id
             self._known_sync_token[title] = sync_tok
-            from_other = str(conv.get("last_sender_uin") or "") not in ("", self.account)
-            new_msg = bool(not first_boot and prev_id is not None and last_id is not None and last_id != prev_id)
+            from_other = str(conv.get("last_sender_uin") or "") not in ("", conv_acct)
+
+            # Detect incoming message both for already-hot chats and cold catalog chats newly entering top-30
+            cold_became_active = (
+                not first_boot
+                and prev_id is None
+                and last_id is not None
+                and (
+                    (existed_in_catalog and new_ts > prev_catalog_ts)
+                    or (not existed_in_catalog and self._catalog_bootstrapped)
+                )
+            )
+            new_msg = bool(
+                (not first_boot and prev_id is not None and last_id is not None and last_id != prev_id)
+                or cold_became_active
+            )
             tok_changed = sync_tok != prev_tok
             has_pending_img = any(
                 img.get("state") == "pending"
@@ -893,8 +1191,12 @@ class QQGroupPane(QWidget):
             self.archive_source_online = False
             if was_online:
                 self._qq_catalog_ticks = 0
-            self._ensure_archive_service_running()
-            if self.archive_db_path.is_file():
+            if code in (None, 0):
+                self._ensure_archive_service_running()
+            elif code in (401, 403) and not self.moect.configured:
+                self.status.setText("QQ 归档服务鉴权未通过，请核对 config.json 令牌配置")
+                return
+            if self.account and self.archive_db_path.is_file():
                 self._schedule_qq_local_poll()
                 return
             if self.settings:
@@ -923,9 +1225,27 @@ class QQGroupPane(QWidget):
                 "sender": str(row.get("display_sender") or row.get("sender_name") or row.get("sender_uin") or "对方"),
                 "text": "[已撤回]" if revoked else str(row.get("text") or ""),
                 "rich_text": "[已撤回]" if revoked else str(row.get("rich_text") or row.get("text") or ""),
+                "known_names": [] if revoked else list(row.get("known_names") or []),
                 "images": [] if revoked else list(row.get("images") or []),
             })
         return normalized
+
+    def _finish_fetch_and_drain_dirty(self, title: str, covered_id):
+        self._fetching_titles.discard(title)
+        if covered_id is not None:
+            self._fetched_last_id[title] = covered_id
+        pending = self._dirty_refetch.pop(title, None)
+        if pending is not None and not self._stopping:
+            inc, sync = pending
+            self._fetch_conversation_messages(title, incoming=inc, sync_live=sync)
+        elif (
+            not self._stopping
+            and title in self._known_last_id
+            and covered_id is not None
+            and self._known_last_id.get(title) != covered_id
+            and title == self._active_title
+        ):
+            self._fetch_conversation_messages(title, incoming=False)
 
     def _apply_fetched_qq_messages(self, title: str, normalized: list[dict], incoming: bool):
         meta = self._meta_by_title.get(title)
@@ -936,101 +1256,118 @@ class QQGroupPane(QWidget):
         self._schedule_image_ocr(title, normalized[-12:])
         if title == self._active_title:
             self.render_messages(normalized, meta)
+        rows = self.transcript_for(title)
         if old != normalized:
-            rows = self.transcript_for(title)
             self.conversation_synced.emit(title, rows, incoming)
             if title == ARCHIVED_GROUP_CHAT:
                 self.snapshot_changed.emit()
+        self.fetch_finished.emit(title, rows, True)
 
-    def _fetch_qq_local_msgs_worker(self, title: str, kind: str, peer: str, incoming: bool):
-        if self._stopping:
+    def _fetch_qq_local_msgs_worker(self, title: str, kind: str, peer: str, incoming: bool, target_id):
+        if self._stopping or not self.account:
             return
         normalized = None
-        store_cls = self._load_qq_store_cls()
-        acct = self.account or None
+        acct = self.account
         try:
-            if store_cls is not None:
-                store = store_cls(self.archive_db_path, read_only=True)
+            with contextlib.closing(
+                sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=5, isolation_level=None)
+            ) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN DEFERRED")
                 try:
-                    res = store.messages(kind=kind, peer=peer, limit=45, account=acct)
-                    raw_rows = res.get("messages", []) if isinstance(res, dict) else list(res or [])
-                    normalized = self._normalize_qq_rows(raw_rows)
-                finally:
-                    store.close()
-            else:
-                with contextlib.closing(sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=5)) as db:
-                    db.row_factory = sqlite3.Row
-                    sql = """SELECT m.id, m.ts, m.sender_uin, m.sender_name, m.text, m.revoked,
+                    sql = """SELECT m.*,
                              coalesce(nullif(m.sender_name,''), nullif(p.remark,''), p.nickname, m.sender_uin) display_sender
                              FROM messages m LEFT JOIN contacts p ON p.uid=m.sender
-                             WHERE m.kind=? AND m.peer=?"""
-                    params = [kind, peer]
-                    if acct:
-                        sql += " AND m.account=?"
-                        params.append(acct)
-                    sql += " ORDER BY m.ts DESC, m.id DESC LIMIT 45"
-                    raw_rows = [dict(r) for r in db.execute(sql, params)]
-                    normalized = self._normalize_qq_rows(raw_rows)
+                             WHERE m.account=? AND m.kind=? AND m.peer=?
+                             ORDER BY m.ts DESC, m.id DESC LIMIT 45"""
+                    raw_rows = [dict(r) for r in db.execute(sql, (acct, kind, peer))]
+                    raw_rows = _enrich_qq_rows_readonly(db, raw_rows, acct)
+                finally:
+                    with contextlib.suppress(sqlite3.Error):
+                        db.execute("ROLLBACK")
+            normalized = self._normalize_qq_rows(raw_rows)
         except Exception:
             normalized = None
         if not self._stopping:
-            self._qq_local_signal.msgs_ready.emit(title, normalized, incoming)
+            self._qq_local_signal.msgs_ready.emit(title, normalized, incoming, target_id)
 
-    def _on_qq_local_messages(self, title: str, normalized, incoming: bool):
-        self._fetching_titles.discard(title)
+    def _on_qq_local_messages(self, title: str, normalized, incoming: bool, target_id=None):
         if normalized is None:
+            self._fetching_titles.discard(title)
+            self._dirty_refetch.pop(title, None)
             if title == self._active_title and title not in self._cached_msgs:
                 self.status.setText("读取本地 QQ 归档暂忙，稍后重试…")
             self.load_failed.emit(title, "读取本地 QQ 归档失败")
+            self.fetch_finished.emit(title, [], False)
             return
         self._apply_fetched_qq_messages(title, normalized, incoming)
+        covered = normalized[-1]["id"] if normalized else target_id
+        self._finish_fetch_and_drain_dirty(title, covered)
 
     def _fetch_conversation_messages(self, title: str, incoming: bool = False, sync_live: bool = False):
         if title in self._fetching_titles:
+            prev_inc, prev_sync = self._dirty_refetch.get(title, (False, False))
+            self._dirty_refetch[title] = (prev_inc or incoming, prev_sync or sync_live)
             return
         meta = self._meta_by_title.get(title)
         if not meta:
             return
+        target_id = self._known_last_id.get(title)
         if meta.get("platform") == "wechat":
             self._fetching_titles.add(title)
-            self._moect_pool.submit(self._fetch_moect_msgs_worker, title, meta["peer"], incoming)
+            self._moect_pool.submit(self._fetch_moect_msgs_worker, title, meta["peer"], incoming, target_id)
             return
-        if not self.archive_base or (not self.archive_online and self.archive_db_path.is_file()):
-            if self.archive_db_path.is_file():
+        if not self.archive_base or (not self.archive_online and self.account and self.archive_db_path.is_file()):
+            if self.account and self.archive_db_path.is_file():
                 self._fetching_titles.add(title)
-                self._qq_local_pool.submit(self._fetch_qq_local_msgs_worker, title, meta["kind"], meta["peer"], incoming)
+                self._qq_local_pool.submit(self._fetch_qq_local_msgs_worker, title, meta["kind"], meta["peer"], incoming, target_id)
             else:
                 self.load_failed.emit(title, "未检测到可用的 QQ 归档数据")
+                self.fetch_finished.emit(title, [], False)
             return
         self._fetching_titles.add(title)
         kind = meta["kind"]
-        peer = QUrl.toPercentEncoding(meta["peer"]).data().decode("ascii")
-        extra = "&sync_live=1" if sync_live else ""
-        url = f"{self.archive_base}/api/messages?kind={kind}&peer={peer}&account_only=1&limit=45{extra}"
+        peer_enc = QUrl.toPercentEncoding(meta["peer"]).data().decode("ascii")
+        url = f"{self.archive_base}/api/messages?kind={kind}&peer={peer_enc}&account_only=1&limit=45"
 
-        def done(code, data):
+        def on_messages(code, data):
             if code != 200:
-                if self.archive_db_path.is_file():
-                    self._qq_local_pool.submit(self._fetch_qq_local_msgs_worker, title, meta["kind"], meta["peer"], incoming)
+                if self.account and self.archive_db_path.is_file():
+                    self._qq_local_pool.submit(self._fetch_qq_local_msgs_worker, title, meta["kind"], meta["peer"], incoming, target_id)
                 else:
                     self._fetching_titles.discard(title)
+                    self._dirty_refetch.pop(title, None)
                     self.load_failed.emit(title, "QQ 归档服务暂不可用")
+                    self.fetch_finished.emit(title, [], False)
                 return
-            self._fetching_titles.discard(title)
             try:
                 raw_rows = json.loads(bytes(data))
             except ValueError:
+                self._fetching_titles.discard(title)
                 self.load_failed.emit(title, "QQ 归档返回格式异常")
+                self.fetch_finished.emit(title, [], False)
                 return
             if not isinstance(raw_rows, list):
+                self._fetching_titles.discard(title)
                 self.load_failed.emit(title, "QQ 归档返回数据异常")
+                self.fetch_finished.emit(title, [], False)
                 return
             normalized = self._normalize_qq_rows(raw_rows)
             self._apply_fetched_qq_messages(title, normalized, incoming)
+            covered = normalized[-1]["id"] if normalized else target_id
+            self._finish_fetch_and_drain_dirty(title, covered)
 
-        self._http(url, self.archive_token, done)
+        if sync_live:
+            self._http(
+                f"{self.archive_base}/api/sync-peer",
+                self.archive_token,
+                lambda _c, _d: self._http(url, self.archive_token, on_messages),
+                payload={"kind": kind, "peer": meta["peer"]},
+            )
+        else:
+            self._http(url, self.archive_token, on_messages)
 
-    def _fetch_moect_msgs_worker(self, title: str, peer: str, incoming: bool):
+    def _fetch_moect_msgs_worker(self, title: str, peer: str, incoming: bool, target_id):
         if self._stopping:
             return
         try:
@@ -1038,36 +1375,51 @@ class QQGroupPane(QWidget):
         except Exception:
             msgs = None
         if not self._stopping:
-            self._moect_signal.msgs_ready.emit(title, msgs, incoming)
+            self._moect_signal.msgs_ready.emit(title, msgs, incoming, target_id)
 
-    def _on_moect_messages(self, title: str, normalized, incoming: bool):
-        self._fetching_titles.discard(title)
+    def _on_moect_messages(self, title: str, normalized, incoming: bool, target_id=None):
         if normalized is None:
+            self._fetching_titles.discard(title)
+            self._dirty_refetch.pop(title, None)
             if title == self._active_title and title not in self._cached_msgs:
                 self.status.setText("读取微信消息暂忙，稍后自动重试…")
             self.load_failed.emit(title, "读取微信消息暂忙，请稍后重试")
+            self.fetch_finished.emit(title, [], False)
             return
         meta = self._meta_by_title.get(title)
         if not meta:
+            self._fetching_titles.discard(title)
             return
         old = self._cached_msgs.get(title)
         self._cached_msgs[title] = normalized
         if title == self._active_title:
             self.render_messages(normalized, meta)
+        rows = self.transcript_for(title)
         if old != normalized:
-            rows = self.transcript_for(title)
             self.conversation_synced.emit(title, rows, incoming)
+        self.fetch_finished.emit(title, rows, True)
+        self._finish_fetch_and_drain_dirty(title, target_id)
 
     def _schedule_image_ocr(self, title: str, recent_messages: list):
+        images_base = (self.archive_root / "data" / "images").resolve()
         candidates = []
         for msg in recent_messages:
             for img in msg.get("images") or []:
                 aid = img.get("id")
                 rel = img.get("relative_path")
-                if (aid and rel and img.get("state") == "saved" and not img.get("is_sticker")
-                        and aid not in self._ocr_cache and aid not in self._ocr_pending):
-                    path = (self.archive_root / rel).resolve()
-                    if path.is_file():
+                if (
+                    aid
+                    and rel
+                    and img.get("state") == "saved"
+                    and not img.get("is_sticker")
+                    and aid not in self._ocr_cache
+                    and aid not in self._ocr_pending
+                ):
+                    try:
+                        path = (self.archive_root / str(rel)).resolve()
+                    except OSError:
+                        continue
+                    if images_base in path.parents and path.is_file():
                         candidates.append((aid, path))
         for aid, path in candidates[-4:]:
             self._ocr_pending.add(aid)
@@ -1115,6 +1467,8 @@ class QQGroupPane(QWidget):
                 pass
         if not isinstance(snapshot, dict) or snapshot.get("id") != str(self.settings["id"]):
             self.online = False
+            if code in (None, 0):
+                self._ensure_archive_service_running(bridge_only=True)
             self.status.setText("归档服务暂不可用，正在重连…")
             self.update_send_button()
             return
@@ -1166,7 +1520,11 @@ class QQGroupPane(QWidget):
             if body:
                 mine = bool(message.get("mine"))
                 name = " ".join(str(message.get("sender") or "").splitlines()).strip()
-                rows.append(("me" if mine else "her", body, (None if mine or not is_group else name)))
+                knames = tuple(message.get("known_names") or ())
+                if knames:
+                    rows.append(("me" if mine else "her", body, (None if mine or not is_group else name), knames))
+                else:
+                    rows.append(("me" if mine else "her", body, (None if mine or not is_group else name)))
         return rows
 
     def transcript(self):
@@ -1178,157 +1536,152 @@ class QQGroupPane(QWidget):
         old_pos = scroll.value()
         follow = self.messages is None or scroll.maximum() - old_pos <= 24
         self.messages = messages
-        platform_label = "微信" if meta.get("platform") == "wechat" else "QQ"
-        kind_label = "群聊" if meta.get("kind") == "group" else "私聊"
-        if meta.get("platform") == "wechat":
-            conn_label = "Moect 实时库同步" if self.moect.db_storage else "Moect 本地快照"
-        else:
-            conn_label = ("QQ 发送通道在线" if (meta.get("can_send") and self.online)
-                          else "实时归档同步中" if self.archive_online else "查看本地归档")
-        self.status.setText(f"{meta.get('display_name', '')} ({platform_label}{kind_label})  ·  {conn_label}  ·  最近 {len(messages)} 条")
-        self.send_box.setVisible(bool(meta.get("can_send") and self.settings))
-        self.update_send_button()
-
         blocks = []
-        for message in messages:
-            author = "我" if message["mine"] else message["sender"]
-            stamp = datetime.fromtimestamp(message["ts"]).strftime("%m-%d %H:%M:%S")
-            display_raw = _IMAGE_TAG_RE.sub("[图片]", message.get("rich_text") or message.get("text") or "")
-            body = html.escape(display_raw).replace("\n", "<br>")
-            media = " ".join(self.image_link(image) for image in message.get("images") or [])
+        for message in messages[-40:]:
+            when = datetime.fromtimestamp(message["ts"]).strftime("%H:%M") if message.get("ts") else ""
+            who = "我" if message["mine"] else (message["sender"] or "对方")
+            color = "#2d7d46" if message["mine"] else "#304c3c"
+            raw_body = message.get("rich_text") or message.get("text") or ""
+            allowed_ids = {
+                int(img["id"])
+                for img in (message.get("images") or [])
+                if isinstance(img, dict) and str(img.get("id", "")).isdigit()
+            }
+
+            def html_repl(match):
+                aid = int(match.group(1))
+                if aid not in allowed_ids:
+                    return match.group(0)
+                ocr_text = self._ocr_cache.get(aid, "")
+                label = f"查看图片 ({ocr_text[:18]}…)" if ocr_text else "查看图片"
+                return f'<a href="image:{aid}">[{html.escape(label)}]</a>'
+
+            escaped = html.escape(raw_body)
+            rendered = _IMAGE_TAG_RE.sub(html_repl, escaped)
             blocks.append(
-                f'<p style="margin:6px 8px 8px"><b>{html.escape(author)}</b>'
-                f' <span style="color:#68776f">{stamp}</span><br>{body} {media}</p>'
+                f"<div style='margin:0 0 8px 0;'>"
+                f"<span style='color:{color};font-weight:600;'>{html.escape(who)}</span> "
+                f"<span style='color:#697c70;font-size:11px;'>{when}</span><br>"
+                f"<span style='color:#22352b;'>{rendered}</span></div>"
             )
-        self.history.setHtml("".join(blocks))
+        self.history.setHtml("".join(blocks) or "<span style='color:#697c70;'>暂无消息</span>")
         scroll.setValue(scroll.maximum() if follow else old_pos)
+        dn = meta.get("display_name") or self._active_title
+        plat = meta.get("platform", "qq")
+        kind_label = "群聊" if meta.get("kind") == "group" else "私聊"
+        if plat == "wechat":
+            self.status.setText(f"{dn} · 微信{kind_label} · 实时数据库同步（{len(messages)} 条）")
+        elif meta.get("can_send") and self.settings:
+            state = "QQ 发送通道在线" if self.online else "只读历史（发送通道离线）"
+            self.status.setText(f"{dn} · QQ{kind_label} · {state}")
+        else:
+            mode = "实时同步" if self.archive_online else "本地离线归档"
+            self.status.setText(f"{dn} · QQ{kind_label} · {mode}（只读，候选自动复制）")
 
-    @staticmethod
-    def image_link(image):
-        if image.get("state") == "saved":
-            label = "查看表情" if image.get("is_sticker") else (
-                "查看预览图" if image.get("variant") in ("preview", "thumbnail") else "查看图片"
-            )
-            return f'<a href="qq-image:{int(image["id"])}">{label}</a>'
-        label = "图片缺失" if image.get("state") == "missing" else "图片处理中"
-        return f'<span style="color:#68776f">{label}</span>'
+    def open_image(self, url: QUrl):
+        if url.scheme() != "image" or not url.path().isdigit():
+            return
+        aid = int(url.path())
+        active_msgs = self._cached_msgs.get(self._active_title) or self.messages or []
+        images_base = (self.archive_root / "data" / "images").resolve()
+        for msg in active_msgs:
+            for img in msg.get("images") or []:
+                if img.get("id") == aid and img.get("relative_path"):
+                    local_file = (self.archive_root / img["relative_path"]).resolve()
+                    if images_base in local_file.parents and local_file.is_file():
+                        self._show_image_bytes(local_file.read_bytes())
+                        return
+        if self.archive_base and self.archive_online:
+            self._http(f"{self.archive_base}/images/{aid}", self.archive_token, self.image_loaded)
+        elif self.settings:
+            self.request(f"/images/{aid}", self.image_loaded)
 
-    def open_image(self, url):
-        image_id = url.path()
-        if url.scheme() == "qq-image" and image_id.isascii() and image_id.isdigit():
-            if self.archive_online and self.archive_base:
-                self._http(f"{self.archive_base}/images/{image_id}", self.archive_token, self.show_image)
-                return
-            if self.archive_db_path.is_file():
-                try:
-                    with contextlib.closing(sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True, timeout=3)) as db:
-                        row = db.execute("SELECT relative_path FROM attachments WHERE id=? AND state='saved'", (int(image_id),)).fetchone()
-                    if row and row[0]:
-                        path = (self.archive_root / row[0]).resolve()
-                        base = (self.archive_root / "data" / "images").resolve()
-                        if base in path.parents and path.is_file():
-                            self.show_image(200, path.read_bytes())
-                            return
-                except OSError:
-                    pass
-                except sqlite3.Error:
-                    pass
-            if self.archive_base:
-                self._http(f"{self.archive_base}/images/{image_id}", self.archive_token, self.show_image)
-            elif self.settings:
-                self.request(f"/images/{image_id}", self.show_image)
+    def image_loaded(self, code, data):
+        if code != 200:
+            self.feedback.setText("图片暂时不可用。")
+            return
+        self._show_image_bytes(bytes(data))
 
-    def show_image(self, code, data):
+    def _show_image_bytes(self, raw: bytes):
         pixmap = QPixmap()
-        if code != 200 or not pixmap.loadFromData(data):
-            self.feedback.setText("图片暂时无法打开。")
+        if not pixmap.loadFromData(raw):
+            self.feedback.setText("图片格式无法预览。")
             return
         if self.preview is None:
-            self.preview = QDialog(self)
-            self.preview.setWindowTitle("QQ 聊天图片")
-            self.preview_image = QLabel()
-            self.preview_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            scroll = QScrollArea()
+            dialog = QDialog(self.window())
+            dialog.setWindowTitle("归档图片预览")
+            dialog.resize(680, 520)
+            scroll = QScrollArea(dialog)
             scroll.setWidgetResizable(True)
-            scroll.setWidget(self.preview_image)
-            layout = QVBoxLayout(self.preview)
-            layout.addWidget(scroll)
-        area = self.preview.screen().availableGeometry()
-        self.preview.resize(min(900, area.width() - 72), min(700, area.height() - 72))
-        if pixmap.width() > area.width() - 100 or pixmap.height() > area.height() - 140:
-            pixmap = pixmap.scaled(area.width() - 100, area.height() - 140,
-                                   Qt.AspectRatioMode.KeepAspectRatio,
-                                   Qt.TransformationMode.SmoothTransformation)
-        self.preview_image.setPixmap(pixmap)
+            label = QLabel()
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            scroll.setWidget(label)
+            box = QVBoxLayout(dialog)
+            box.addWidget(scroll)
+            dialog._image_label = label
+            self.preview = dialog
+        if pixmap.width() > 1200:
+            pixmap = pixmap.scaledToWidth(1200, Qt.TransformationMode.SmoothTransformation)
+        self.preview._image_label.setPixmap(pixmap)
         self.preview.show()
         self.preview.raise_()
-
-    def update_send_button(self):
-        self.send_button.setEnabled(self.online and not self.sending and bool(self.editor.toPlainText().strip()))
 
     def can_direct_send(self, title: str | None = None) -> bool:
         target = title or self._active_title
         meta = self._meta_by_title.get(target, {})
-        return bool(meta.get("can_send") and self.settings)
+        return bool(self.settings and meta.get("can_send"))
 
-    def fill_draft(self, text):
-        if self.sending:
+    def fill_draft(self, text: str) -> bool:
+        if not self.can_direct_send():
             return False
-        draft = self.editor.toPlainText()
-        if draft.strip() and draft != text:
-            replace = QMessageBox.question(self, "替换群消息草稿", "用这条建议替换输入框里的文字？",
-                                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                           QMessageBox.StandardButton.No)
-            if replace != QMessageBox.StandardButton.Yes:
-                return False
         self.editor.setPlainText(text)
         self.editor.setFocus()
+        self.feedback.setText("已填入发送框，确认无误后点击「发送到群」。")
         return True
 
+    def has_unsent_draft(self) -> bool:
+        return bool(self.can_direct_send() and self.editor.toPlainText().strip())
+
+    def update_send_button(self):
+        text = self.editor.toPlainText().strip()
+        self.send_button.setEnabled(bool(self.can_direct_send() and self.online and not self.sending and text))
+
     def confirm_send(self):
-        if not self.send_button.isEnabled() or not self.settings:
+        if not self.can_direct_send():
             return
-        text = self.editor.toPlainText()
-        if len(text) > 2000:
-            self.feedback.setText("单条消息最多 2000 字。")
+        text = self.editor.toPlainText().strip()
+        if not text or self.sending or not self.online:
             return
-        group = self.settings
-        confirm = QMessageBox(self)
-        confirm.setWindowTitle("确认发送群消息")
-        confirm.setIcon(QMessageBox.Icon.Question)
-        confirm.setTextFormat(Qt.TextFormat.PlainText)
-        confirm.setText(f"用当前登录的 QQ 账号发送到「{group['name']}」？")
-        confirm.setInformativeText(text if len(text) <= 240 else text[:240] + "…")
-        send = confirm.addButton("确认发送", QMessageBox.ButtonRole.AcceptRole)
-        cancel = confirm.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        confirm.setDefaultButton(cancel)
-        confirm.exec()
-        if confirm.clickedButton() != send:
+        group_name = self.settings["name"]
+        preview = text if len(text) <= 200 else text[:200] + "…"
+        box = QMessageBox(self.window())
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("确认发送到 QQ 群")
+        box.setText(f"发送到「{group_name}」？")
+        box.setInformativeText(preview)
+        send = box.addButton("发送", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is not send:
             return
         self.sending = True
-        self.editor.setReadOnly(True)
+        self.feedback.setText("正在发送…")
         self.update_send_button()
-        self.feedback.setText("等待 QQ 确认…")
-        self.request("/send", self.sent, {"group_id": str(group["id"]), "text": text})
+        self.request("/send", self.sent, {"group_id": str(self.settings["id"]), "text": text})
 
     def sent(self, code, data):
         self.sending = False
-        self.editor.setReadOnly(False)
-        result = {}
-        if code == 200:
-            try:
-                result = json.loads(bytes(data))
-            except ValueError:
-                pass
-        if isinstance(result, dict) and result.get("message_id") is not None:
-            self.editor.clear()
-            self.feedback.setText("QQ 已确认发送。")
-            self.refresh()
-        elif code == 503:
-            self.feedback.setText("QQ 在发送前已离线，草稿已保留。")
-        elif code in (400, 401, 403, 404):
-            self.feedback.setText("归档未接受发送请求，草稿已保留。")
-        else:
-            self.feedback.setText("发送结果未确认，草稿已保留。请先在 QQ 群内核对。")
         self.update_send_button()
-
+        if code == 200:
+            self.editor.clear()
+            self.feedback.setText("已发送到群。")
+            if self.archive_online:
+                self._fetch_conversation_messages(ARCHIVED_GROUP_CHAT)
+            else:
+                self.refresh()
+        elif code == 503:
+            self.feedback.setText("QQ 当前未连接，消息没有发出。")
+        elif code == 502:
+            self.feedback.setText("发送回执未确认，请先看群里是否已发出，避免重复点击。")
+        else:
+            self.feedback.setText("发送失败，请确认内容和连接状态后重试。")

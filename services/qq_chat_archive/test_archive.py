@@ -67,6 +67,8 @@ class StoreTests(unittest.TestCase):
         old=self.store.db.execute('SELECT * FROM messages WHERE id=?',(old_id,)).fetchone()
         new=self.store.db.execute('SELECT * FROM messages WHERE id=?',(live_id,)).fetchone()
         self.store.merge_snapshot_copy(old,new)
+        # Second merge call with stale pre-read rows must be idempotent and never decrement count to 0
+        self.assertFalse(self.store.merge_snapshot_copy(old,new))
         self.assertEqual(self.store.upsert(live),old_id)
         self.assertEqual(self.store.conversations()[0]['count'],1)
         self.assertEqual(len(self.store.messages(query='修复重叠')),1)
@@ -123,8 +125,29 @@ class StoreTests(unittest.TestCase):
         self.assertIn('[回复 测试成员甲「今天会议几点开始」]', latest['rich_text'])
         self.assertIn('@测试成员甲', latest['rich_text'])
         self.assertIn('[表情包]', latest['rich_text'])
+        self.assertIn('测试成员甲', latest['known_names'])
+        self.assertIn('测试成员乙', latest['known_names'])
         convs = self.store.conversations(limit=5, account=ACCOUNT, with_latest=True)
         self.assertEqual(convs[0]['last_sender'], '测试成员乙')
+
+    def test_reply_leaves_unresolved_when_only_future_id_matches(self):
+        m_reply = normalize_event(
+            event('600', time=1700000100, message_type='group', group_id=30003,
+                  message=[{'type': 'reply', 'data': {'id': '999'}}, {'type': 'text', 'data': {'text': '早于被引用的回复'}}]),
+            'snowluma', ACCOUNT, {},
+        )
+        self.store.upsert(m_reply)
+        m_future = normalize_event(
+            event('999', time=1700000500, message_type='group', group_id=30003,
+                  message=[{'type': 'text', 'data': {'text': '未来的消息内容'}}]),
+            'backup_src', ACCOUNT, {},
+        )
+        self.store.upsert(m_future)
+        self.store.commit()
+        rows = self.store.messages(kind='group', peer='30003', account=ACCOUNT, limit=10)
+        reply_row = [r for r in rows if r['ts'] == 1700000100][0]
+        self.assertNotIn('未来的消息内容', reply_row['rich_text'])
+        self.assertIn('[引用]', reply_row['rich_text'])
 
 
 class MediaTests(unittest.TestCase):
@@ -178,6 +201,23 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_archive_api_requires_authentication(self):
         async with self.client.get(self.url+'/api/messages') as r:self.assertEqual(r.status,401)
         async with self.client.get(self.url+'/api/messages',headers={'Authorization':'Bearer test-ui'}) as r:self.assertEqual(r.status,200)
+        # ?token= redirect must move token to URL fragment and never set a host-wide cookie
+        async with self.client.get(self.url+'/?token=test-ui', allow_redirects=False) as r:
+            self.assertEqual(r.status, 302)
+            self.assertEqual(r.headers.get('Location'), '/#token=test-ui')
+            self.assertIsNone(r.headers.get('Set-Cookie'))
+
+    async def test_invalid_or_placeholder_config_is_rejected(self):
+        from server import validate_archive_config
+        from group_bridge import validate_bridge_config
+        with self.assertRaises(ValueError):
+            validate_archive_config({'account': ACCOUNT, 'port': 6296, 'source_token': '', 'ui_token': 'test-ui'})
+        with self.assertRaises(ValueError):
+            validate_archive_config({'account': ACCOUNT, 'port': 6296, 'source_token': 'CHANGE_ME_RANDOM_SOURCE_TOKEN', 'ui_token': 'test-ui'})
+        with self.assertRaises(ValueError):
+            validate_archive_config({'account': ACCOUNT, 'port': 6296, 'source_token': 'same-tok', 'ui_token': 'same-tok'})
+        with self.assertRaises(ValueError):
+            validate_bridge_config({'account': ACCOUNT, 'ui_token': 'same-tok', 'jev_group': {'id': '30003', 'port': 6297, 'token': 'same-tok', 'source_token': 'other-tok'}})
 
     async def test_real_websocket_frame_is_journaled_and_normalized(self):
         async with self.client.ws_connect(self.url+'/onebot/snowluma',headers={'Authorization':'Bearer test-source','X-Self-ID':ACCOUNT}) as ws:

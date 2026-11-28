@@ -7,6 +7,7 @@ key 的持久化走 Windows 用户环境变量（注册表 HKCU\\Environment，�
 只靠 os.environ 会「保存了下次打开还是没有」。"""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import functools
 import hashlib
@@ -42,8 +43,44 @@ RELATION_TYPES = (
 ROMANTIC_RELATIONS = frozenset(("暧昧 / 追求对象（攻略模式）", "恋人 / 伴侣"))
 
 
+@contextlib.contextmanager
+def _file_lock():
+    """跨进程文件锁（可用时启用；目录异常或只读测试路径下优雅退化给目标写操作自己报错）。"""
+    lock_path = _CONFIG + ".lock"
+    fh = None
+    locked = False
+    try:
+        fh = open(lock_path, "a+b")
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            locked = True
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            locked = True
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if fh is not None:
+            if locked:
+                with contextlib.suppress(OSError):
+                    if os.name == "nt":
+                        import msvcrt
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            with contextlib.suppress(OSError):
+                fh.close()
+
+
 def _locked(fn):
-    """同一进程里的保存与快照互斥，避免读到半提交的来源/key 组合。"""
+    """同一进程与多实例间的保存与快照互斥，避免读到半提交的来源/key 组合或互丢档案。"""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with _LOCK:
@@ -59,6 +96,19 @@ def _read(name: str, default=None):
     except (OSError, ValueError):
         return default
     return default if value is None else value
+
+
+def _read_config_strict() -> dict:
+    """写前读取完整配置：仅文件不存在时初始化为空字典，损坏或被锁定时抛错保护原文件。"""
+    try:
+        with open(_CONFIG, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("配置文件顶层结构不是 JSON 对象")
+    return data
+
 
 def relationship() -> str:
     return str(_read("relationship") or _DEFAULT_RELATIONSHIP)
@@ -113,22 +163,45 @@ def auto_analyze() -> bool:
     return bool(_read("auto_analyze", False))
 
 
-def profile_of(title: str) -> dict:
-    """按会话独立保存的关系设定与平时口吻（不含聊天记录原文）。"""
+def _legacy_scope(title: str) -> str:
+    return "archived" if chatapps.is_archived_chat(title) else "ocr"
+
+
+def profile_of(title: str, *, profile_key: str | None = None) -> dict:
+    """按稳定身份主键 `(platform:account:kind:peer)`（或 OCR 会话名）读取关系设定与修订号。"""
     data = _read("app_profiles", {})
     row = None
-    if isinstance(data, dict) and title:
-        scoped = data.get("archived" if chatapps.is_archived_chat(title) else "ocr", {})
-        if isinstance(scoped, dict):
-            row = scoped.get(title)
+    pkey = (profile_key or "").strip()
+    if isinstance(data, dict) and (pkey or title):
+        if pkey:
+            by_id = data.get("by_id")
+            if isinstance(by_id, dict) and isinstance(by_id.get(pkey), dict):
+                row = by_id[pkey]
+            elif title:
+                scoped = data.get(_legacy_scope(title), {})
+                cand = scoped.get(title) if isinstance(scoped, dict) else None
+                if isinstance(cand, dict) and cand.get("_claimed_by") in (None, pkey):
+                    row = cand
+        else:
+            scoped = data.get(_legacy_scope(title), {})
+            if isinstance(scoped, dict):
+                row = scoped.get(title)
     if not isinstance(row, dict):
         row = {}
+    rev = int(row.get("rev") or 0) if isinstance(row.get("rev"), int) else 0
+    if row.get("_deleted"):
+        return {"relation": "", "background": "", "my_tone": "", "stats_note": "", "rev": rev}
     return {
         "relation": str(row.get("relation") or ""),
         "background": str(row.get("background") or ""),
         "my_tone": str(row.get("my_tone") or ""),
         "stats_note": str(row.get("stats_note") or ""),
+        "rev": rev,
     }
+
+
+def profile_rev(title: str, *, profile_key: str | None = None) -> int:
+    return int(profile_of(title, profile_key=profile_key).get("rev") or 0)
 
 
 @_locked
@@ -139,68 +212,113 @@ def save_profile(
     relation: str | None = None,
     my_tone: str | None = None,
     stats_note: str | None = None,
-) -> None:
-    if not title or len(title) > 200 or len(background) > 350:
+    profile_key: str | None = None,
+    expected_rev: int | None = None,
+) -> bool:
+    pkey = (profile_key or "").strip()
+    if (not title and not pkey) or len(str(title or "")) > 200 or len(background) > 350:
         raise ValueError("请确认会话名；设定说明最多 350 字")
-    try:
-        with open(_CONFIG, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    app_profiles = data.get("app_profiles", {})
-    if not isinstance(app_profiles, dict):
-        app_profiles = {}
-    scope = "archived" if chatapps.is_archived_chat(title) else "ocr"
-    scoped = app_profiles.get(scope, {})
-    if not isinstance(scoped, dict):
-        scoped = {}
-    prev = scoped.get(title) if isinstance(scoped.get(title), dict) else {}
-    scoped[title] = {
-        "relation": prev.get("relation", "") if relation is None else str(relation).strip()[:80],
-        "background": str(background).strip()[:350],
-        "my_tone": prev.get("my_tone", "") if my_tone is None else str(my_tone).strip()[:150],
-        "stats_note": prev.get("stats_note", "") if stats_note is None else str(stats_note).strip()[:150],
-    }
-    app_profiles[scope] = scoped
-    data["app_profiles"] = app_profiles
-    _write_config(data)
+    with _file_lock():
+        data = _read_config_strict()
+        app_profiles = data.get("app_profiles", {})
+        if not isinstance(app_profiles, dict):
+            app_profiles = {}
+        scope = _legacy_scope(title)
+        scoped = app_profiles.get(scope, {})
+        if not isinstance(scoped, dict):
+            scoped = {}
+        by_id = app_profiles.get("by_id", {})
+        if not isinstance(by_id, dict):
+            by_id = {}
+
+        if pkey:
+            prev = by_id.get(pkey)
+            if not isinstance(prev, dict) and title:
+                cand = scoped.get(title) if isinstance(scoped.get(title), dict) else {}
+                prev = cand if cand.get("_claimed_by") in (None, pkey) else {}
+        else:
+            prev = scoped.get(title) if isinstance(scoped.get(title), dict) else {}
+
+        cur_rev = int(prev.get("rev") or 0) if isinstance(prev, dict) and isinstance(prev.get("rev"), int) else 0
+        if expected_rev is not None and cur_rev != int(expected_rev):
+            # User manually edited or reset the persona while background summary was in flight
+            return False
+        was_deleted = bool(prev.get("_deleted")) if isinstance(prev, dict) else False
+        entry = {
+            "relation": ("" if was_deleted else prev.get("relation", "")) if relation is None else str(relation).strip()[:80],
+            "background": str(background).strip()[:350],
+            "my_tone": ("" if was_deleted else prev.get("my_tone", "")) if my_tone is None else str(my_tone).strip()[:150],
+            "stats_note": ("" if was_deleted else prev.get("stats_note", "")) if stats_note is None else str(stats_note).strip()[:150],
+            "rev": cur_rev + 1,
+        }
+        if pkey:
+            by_id[pkey] = entry
+            app_profiles["by_id"] = by_id
+            if title:
+                legacy_row = scoped.get(title)
+                if not isinstance(legacy_row, dict) or legacy_row.get("_claimed_by") in (None, pkey):
+                    scoped[title] = {**entry, "_claimed_by": pkey}
+        elif title:
+            claimed = prev.get("_claimed_by") if isinstance(prev, dict) else None
+            scoped[title] = {**entry, "_claimed_by": claimed} if claimed else entry
+            if claimed:
+                by_id[claimed] = entry
+                app_profiles["by_id"] = by_id
+        app_profiles[scope] = scoped
+        data["app_profiles"] = app_profiles
+        _write_config(data)
+        return True
 
 
 @_locked
-def clear_profile(title: str) -> None:
-    if not title:
+def clear_profile(title: str, *, profile_key: str | None = None) -> None:
+    pkey = (profile_key or "").strip()
+    if not title and not pkey:
         return
-    try:
-        with open(_CONFIG, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return
-    if not isinstance(data, dict):
-        return
-    app_profiles = data.get("app_profiles")
-    if not isinstance(app_profiles, dict):
-        return
-    changed = False
-    for scope in ("archived", "ocr"):
-        scoped = app_profiles.get(scope)
-        if isinstance(scoped, dict) and title in scoped:
-            scoped.pop(title, None)
+    with _file_lock():
+        try:
+            data = _read_config_strict()
+        except FileNotFoundError:
+            return
+        app_profiles = data.get("app_profiles")
+        if not isinstance(app_profiles, dict):
+            return
+        changed = False
+        if pkey:
+            by_id = app_profiles.get("by_id")
+            if not isinstance(by_id, dict):
+                by_id = {}
+            prev = by_id.get(pkey) if isinstance(by_id.get(pkey), dict) else {}
+            cur_rev = int(prev.get("rev") or 0) if isinstance(prev.get("rev"), int) else 0
+            by_id[pkey] = {"_deleted": True, "rev": cur_rev + 1}
+            app_profiles["by_id"] = by_id
             changed = True
-    if changed:
-        _write_config(data)
+        if title:
+            for scope in ("archived", "ocr"):
+                scoped = app_profiles.get(scope)
+                if isinstance(scoped, dict) and title in scoped:
+                    prev_s = scoped.get(title)
+                    if not pkey or (isinstance(prev_s, dict) and prev_s.get("_claimed_by") in (None, pkey)):
+                        next_rev = (int(prev_s.get("rev") or 0) + 1) if isinstance(prev_s, dict) else 1
+                        scoped[title] = {"_deleted": True, "rev": next_rev, **({"_claimed_by": pkey} if pkey else {})}
+                        changed = True
+        if changed:
+            data["app_profiles"] = app_profiles
+            _write_config(data)
 
 
-def profile_context(title: str) -> str:
-    row = profile_of(title)
+def profile_context(title: str, *, profile_key: str | None = None, redact_title: bool | None = None) -> str:
+    row = profile_of(title, profile_key=profile_key)
     rel = row["relation"].strip()
     bg = row["background"].strip()
     tone = row["my_tone"].strip()
+    hide_name = redact_sensitive() if redact_title is None else bool(redact_title)
 
     if chatapps.is_archived_group(title):
         if title == chatapps.ARCHIVED_GROUP_CHAT:
             base = "QQ 归档置顶群聊"
+        elif hide_name:
+            base = "微信群聊" if chatapps.is_wechat_archived(title) else "QQ 群聊"
         elif chatapps.is_wechat_archived(title):
             base = f"微信群聊「{title.removesuffix(chatapps.WECHAT_GROUP_SUFFIX)}」"
         else:
@@ -377,12 +495,13 @@ def has_key() -> bool:
     return has_llm_key_for(draft_provider())
 
 
-def analysis_snapshot(title: str | None = None) -> dict:
+def analysis_snapshot(title: str | None = None, *, profile_key: str | None = None) -> dict:
     """一次取齐本次分析要用的配置和 key，后台线程不再分多次读。"""
     with _LOCK:
         provider = draft_provider()
         base = draft_base_url()
-        rel_ctx = profile_context(title) if title else relationship()
+        redact_on = redact_sensitive()
+        rel_ctx = profile_context(title, profile_key=profile_key, redact_title=redact_on) if title else relationship()
         return {
             "relationship": rel_ctx,
             "context": context(),
@@ -393,15 +512,16 @@ def analysis_snapshot(title: str | None = None) -> dict:
             "base_url": base,
             "api_key": llm_key_for(provider, base),
             "thinking": thinking(),
-            "redact_sensitive": redact_sensitive(),
+            "redact_sensitive": redact_on,
             "jev_provider": jev_provider(),
             "jev_model": jev_model(),
+            "has_jev_key": has_jev_key(),
         }
 
 
 def _write_config(data: dict) -> None:
-    """原子替换 config.json，避免写到一半崩溃留下空文件/半文件。"""
-    tmp = _CONFIG + ".tmp"
+    """使用进程+线程独占临时文件原子替换 config.json，避免并发或崩溃损坏。"""
+    tmp = f"{_CONFIG}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False)
@@ -424,50 +544,49 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
          check_update_on: bool | None = None, debug_view_on: bool | None = None,
          lang_text: str | None = None, key_owner_text: str | None = None) -> None:
     """每个参数为空/None = 保留当前值。两把 key 写进程环境 + HKCU\\Environment，不写任何文件。"""
-    jev = jev_provider_text if jev_provider_text in JEV_PROVIDERS else jev_provider()
-    draft = draft_provider_text if draft_provider_text in DRAFT_PROVIDERS else draft_provider()
-    owner = key_owner_text if key_owner_text is not None else key_owner()
-    if llm_key_text:
-        owner = draft
-    key_base = ""
-    if llm_key_text and draft in CUSTOM:
-        saved_base = draft_base_url_text if draft_base_url_text is not None else _read("draft_base_url")
-        key_base = _base_scope(saved_base)
-    n = context() if context_n is None else max(3, min(30, int(context_n)))
-    # 空串 = 清掉，None = 原样留着（读原始字段，别读补过默认值的那个）
-    keep = lambda new, name: str(_read(name) or "") if new is None else str(new).strip()
-    flag = lambda new, now: now() if new is None else bool(new)
-    # 整个 dict 必须在 open(..., "w") **之前**拼好：open 一上来就把文件截断，
-    # 之后再 _read() 读到的是空文件，None 那几项就不是「保留」而是被清空了。
-    data = {
-        # 关系为空 = 只改别的开关（调试视图那种单项保存），别把它写没了
-        "relationship": relationship_text or relationship(), "context": n,
-        "style": keep(style_text, "style"),
-        "jev_provider": jev, "jev_model": keep(jev_model_text, "jev_model"),
-        "draft_provider": draft, "draft_model": keep(draft_model_text, "draft_model"),
-        "draft_base_url": keep(draft_base_url_text, "draft_base_url"),
-        "key_owner": owner,
-        "key_base_url": key_base if llm_key_text else key_base_url(),
-        "key_fingerprint": (key_fingerprint(llm_key_text) if llm_key_text
-                            else str(_read("key_fingerprint") or "").strip()),
-        "reply_target": flag(reply_target_on, reply_target),
-        "auto_analyze": flag(auto_analyze_on, auto_analyze),
-        "redact_sensitive": flag(redact_sensitive_on, redact_sensitive),
-        "thinking": flag(thinking_on, thinking),
-        "check_update": flag(check_update_on, check_update),
-        "debug_view": flag(debug_view_on, debug_view),
-        "app_profiles": _read("app_profiles", {}) if isinstance(_read("app_profiles", {}), dict) else {},
-    }
-    lang = _read("lang") if lang_text is None else lang_text.strip().lower()
-    if lang is not None:
-        data["lang"] = lang
-    _write_config(data)
-    # config 先落盘 + key_fingerprint 绑定实际环境变量：两步之间崩溃或注册表写失败时，
-    # 旧 key 的指纹对不上新记录，只会被判定为“需要重填”，不会串到新来源。
-    wrote_key = False
-    for env, typed in ((JEV_ENV, jev_key_text), (LLM_ENV, llm_key_text)):
-        if typed:
-            _set_key(env, typed)
-            wrote_key = True
-    if wrote_key:
-        _notify_env()
+    with _file_lock():
+        jev = jev_provider_text if jev_provider_text in JEV_PROVIDERS else jev_provider()
+        draft = draft_provider_text if draft_provider_text in DRAFT_PROVIDERS else draft_provider()
+        owner = key_owner_text if key_owner_text is not None else key_owner()
+        if llm_key_text:
+            owner = draft
+        key_base = ""
+        if llm_key_text and draft in CUSTOM:
+            saved_base = draft_base_url_text if draft_base_url_text is not None else _read("draft_base_url")
+            key_base = _base_scope(saved_base)
+        n = context() if context_n is None else max(3, min(30, int(context_n)))
+        keep = lambda new, name: str(_read(name) or "") if new is None else str(new).strip()
+        flag = lambda new, now: now() if new is None else bool(new)
+        existing_profiles = _read("app_profiles", {})
+        data = {
+            "relationship": relationship_text or relationship(),
+            "context": n,
+            "style": keep(style_text, "style"),
+            "jev_provider": jev,
+            "jev_model": keep(jev_model_text, "jev_model"),
+            "draft_provider": draft,
+            "draft_model": keep(draft_model_text, "draft_model"),
+            "draft_base_url": keep(draft_base_url_text, "draft_base_url"),
+            "key_owner": owner,
+            "key_base_url": key_base if llm_key_text else key_base_url(),
+            "key_fingerprint": (key_fingerprint(llm_key_text) if llm_key_text
+                                else str(_read("key_fingerprint") or "").strip()),
+            "reply_target": flag(reply_target_on, reply_target),
+            "auto_analyze": flag(auto_analyze_on, auto_analyze),
+            "redact_sensitive": flag(redact_sensitive_on, redact_sensitive),
+            "thinking": flag(thinking_on, thinking),
+            "check_update": flag(check_update_on, check_update),
+            "debug_view": flag(debug_view_on, debug_view),
+            "app_profiles": existing_profiles if isinstance(existing_profiles, dict) else {},
+        }
+        lang = _read("lang") if lang_text is None else lang_text.strip().lower()
+        if lang is not None:
+            data["lang"] = lang
+        _write_config(data)
+        wrote_key = False
+        for env, typed in ((JEV_ENV, jev_key_text), (LLM_ENV, llm_key_text)):
+            if typed:
+                _set_key(env, typed)
+                wrote_key = True
+        if wrote_key:
+            _notify_env()
