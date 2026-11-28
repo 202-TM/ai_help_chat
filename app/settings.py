@@ -16,15 +16,30 @@ import sys  # 只为下面这一处：打包后 __file__ 指向临时解包目�
 import threading
 
 from core.providers import CUSTOM, DRAFT_PROVIDERS, JEV_ENV, JEV_PROVIDERS, LEGACY, LLM_ENV
+from app import chatapps
 
 _ROOT = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
          else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _CONFIG = os.path.join(_ROOT, "config.json")
-_DEFAULT_RELATIONSHIP = "romantic partners"
+_DEFAULT_RELATIONSHIP = "friends"
 _DEFAULT_CONTEXT = 10
 _DEFAULT_JEV = "typesafe"
 _DEFAULT_DRAFT = "deepseek"
 _LOCK = threading.RLock()
+RELATION_TYPES = (
+    "默认日常（普通朋友/熟人）",
+    "铁哥们 / 闺蜜 / 室友",
+    "同学 / 普通朋友",
+    "老师 / 导师 / 上级前辈",
+    "同事 / 项目合作",
+    "家人 / 亲戚",
+    "暧昧 / 追求对象（攻略模式）",
+    "恋人 / 伴侣",
+    "群聊：熟人/死党吹水群",
+    "群聊：课程/工作/通知群",
+    "自定义设定",
+)
+ROMANTIC_RELATIONS = frozenset(("暧昧 / 追求对象（攻略模式）", "恋人 / 伴侣"))
 
 
 def _locked(fn):
@@ -92,6 +107,140 @@ def draft_base_url() -> str:
 def reply_target() -> bool:
     """群聊指定回复对象：开了才在界面上选回复给谁、才把对象喂给模型。默认关。"""
     return bool(_read("reply_target", False))
+
+def auto_analyze() -> bool:
+    """收到新消息是否自动发起 API 分析；默认关（零自动 API 消耗，按需点按钮生成）。"""
+    return bool(_read("auto_analyze", False))
+
+
+def profile_of(title: str) -> dict:
+    """按会话独立保存的关系设定与平时口吻（不含聊天记录原文）。"""
+    data = _read("app_profiles", {})
+    row = None
+    if isinstance(data, dict) and title:
+        scoped = data.get("archived" if chatapps.is_archived_chat(title) else "ocr", {})
+        if isinstance(scoped, dict):
+            row = scoped.get(title)
+    if not isinstance(row, dict):
+        row = {}
+    return {
+        "relation": str(row.get("relation") or ""),
+        "background": str(row.get("background") or ""),
+        "my_tone": str(row.get("my_tone") or ""),
+        "stats_note": str(row.get("stats_note") or ""),
+    }
+
+
+@_locked
+def save_profile(
+    title: str,
+    background: str = "",
+    *,
+    relation: str | None = None,
+    my_tone: str | None = None,
+    stats_note: str | None = None,
+) -> None:
+    if not title or len(title) > 200 or len(background) > 350:
+        raise ValueError("请确认会话名；设定说明最多 350 字")
+    try:
+        with open(_CONFIG, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    app_profiles = data.get("app_profiles", {})
+    if not isinstance(app_profiles, dict):
+        app_profiles = {}
+    scope = "archived" if chatapps.is_archived_chat(title) else "ocr"
+    scoped = app_profiles.get(scope, {})
+    if not isinstance(scoped, dict):
+        scoped = {}
+    prev = scoped.get(title) if isinstance(scoped.get(title), dict) else {}
+    scoped[title] = {
+        "relation": prev.get("relation", "") if relation is None else str(relation).strip()[:80],
+        "background": str(background).strip()[:350],
+        "my_tone": prev.get("my_tone", "") if my_tone is None else str(my_tone).strip()[:150],
+        "stats_note": prev.get("stats_note", "") if stats_note is None else str(stats_note).strip()[:150],
+    }
+    app_profiles[scope] = scoped
+    data["app_profiles"] = app_profiles
+    _write_config(data)
+
+
+@_locked
+def clear_profile(title: str) -> None:
+    if not title:
+        return
+    try:
+        with open(_CONFIG, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    app_profiles = data.get("app_profiles")
+    if not isinstance(app_profiles, dict):
+        return
+    changed = False
+    for scope in ("archived", "ocr"):
+        scoped = app_profiles.get(scope)
+        if isinstance(scoped, dict) and title in scoped:
+            scoped.pop(title, None)
+            changed = True
+    if changed:
+        _write_config(data)
+
+
+def profile_context(title: str) -> str:
+    row = profile_of(title)
+    rel = row["relation"].strip()
+    bg = row["background"].strip()
+    tone = row["my_tone"].strip()
+
+    if chatapps.is_archived_group(title):
+        if title == chatapps.ARCHIVED_GROUP_CHAT:
+            base = "QQ 归档置顶群聊"
+        elif chatapps.is_wechat_archived(title):
+            base = f"微信群聊「{title.removesuffix(chatapps.WECHAT_GROUP_SUFFIX)}」"
+        else:
+            base = f"QQ 群聊「{title.removesuffix(chatapps.ARCHIVED_GROUP_SUFFIX)}」"
+        parts = [base]
+        if rel and rel != "默认日常（普通朋友/熟人）":
+            parts.append(f"群定位：{rel}")
+        if bg:
+            parts.append(f"群背景与相处特点：{bg}")
+        if tone:
+            parts.append(f"我在该群平时说话风格：{tone}")
+        if len(parts) == 1:
+            return base + "，群友日常交流，请按发言人名字、引用链和图片内容自然口语接话，绝不套用恋爱攻略话术。"
+        return "；".join(parts) + "（群聊场景，绝不套用恋爱攻略话术）"
+
+    if chatapps.is_archived_chat(title):
+        if rel in ROMANTIC_RELATIONS:
+            parts = [f"双方关系：{rel}"]
+            if bg:
+                parts.append(f"关系背景：{bg}")
+            if tone:
+                parts.append(f"我对TA平时说话口吻：{tone}")
+            return "；".join(parts)
+        if (rel and rel != "默认日常（普通朋友/熟人）") or bg or tone:
+            parts = [f"双方真实关系：{rel or '日常朋友/熟人'}"]
+            if bg:
+                parts.append(f"相处背景与互动特点：{bg}")
+            if tone:
+                parts.append(f"我对TA平时的说话口吻：{tone}")
+            return "；".join(parts) + "（非恋爱攻略场景，请严格贴合该身份分寸与平时语气自然回复）"
+        return "日常一对一私聊（普通朋友/同学/熟人，请根据对话里的实际称呼、话题和熟稔度自然回复，不要默认当成情侣或恋爱攻略对象）"
+
+    if (rel and rel != "默认日常（普通朋友/熟人）") or bg or tone:
+        parts = [f"双方关系：{rel or relationship()}"]
+        if bg:
+            parts.append(f"相处背景：{bg}")
+        if tone:
+            parts.append(f"平时口吻：{tone}")
+        return "；".join(parts)
+    return relationship()
 
 def redact_sensitive() -> bool:
     """发送给模型前是否替换常见敏感信息；默认开。"""
@@ -228,13 +377,14 @@ def has_key() -> bool:
     return has_llm_key_for(draft_provider())
 
 
-def analysis_snapshot() -> dict:
+def analysis_snapshot(title: str | None = None) -> dict:
     """一次取齐本次分析要用的配置和 key，后台线程不再分多次读。"""
     with _LOCK:
         provider = draft_provider()
         base = draft_base_url()
+        rel_ctx = profile_context(title) if title else relationship()
         return {
-            "relationship": relationship(),
+            "relationship": rel_ctx,
             "context": context(),
             "style": style(),
             "provider": provider,
@@ -269,7 +419,7 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
          jev_model_text: str | None = None, draft_provider_text: str | None = None,
          llm_key_text: str | None = None, draft_model_text: str | None = None,
          draft_base_url_text: str | None = None, reply_target_on: bool | None = None,
-         redact_sensitive_on: bool | None = None,
+         auto_analyze_on: bool | None = None, redact_sensitive_on: bool | None = None,
          style_text: str | None = None, thinking_on: bool | None = None,
          check_update_on: bool | None = None, debug_view_on: bool | None = None,
          lang_text: str | None = None, key_owner_text: str | None = None) -> None:
@@ -301,10 +451,12 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
         "key_fingerprint": (key_fingerprint(llm_key_text) if llm_key_text
                             else str(_read("key_fingerprint") or "").strip()),
         "reply_target": flag(reply_target_on, reply_target),
+        "auto_analyze": flag(auto_analyze_on, auto_analyze),
         "redact_sensitive": flag(redact_sensitive_on, redact_sensitive),
         "thinking": flag(thinking_on, thinking),
         "check_update": flag(check_update_on, check_update),
         "debug_view": flag(debug_view_on, debug_view),
+        "app_profiles": _read("app_profiles", {}) if isinstance(_read("app_profiles", {}), dict) else {},
     }
     lang = _read("lang") if lang_text is None else lang_text.strip().lower()
     if lang is not None:

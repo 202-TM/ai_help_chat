@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QQ 聊天归档</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" defer></script></head>
+<body><header><div><h1>QQ 聊天归档 <small>本地</small></h1><p>历史记录与实时消息，保留图片原文件</p></div><span id="connection">正在连接归档服务…</span></header>
+<section id="stats" class="stats"></section><section class="progress"><span id="progress">正在读取状态…</span><button id="reconcile">补拉最近记录</button><button id="retry">重试缺失图片</button></section>
+<main><aside><h2>最近会话</h2><button id="all" class="session">全部会话</button><div id="sessions"></div></aside>
+<section class="content"><div class="toolbar"><h2 id="title">全部会话</h2><form id="search"><input id="query" placeholder="搜索聊天文字" autocomplete="off"><button>搜索</button></form></div><p id="notice">图片已保存后可点击查看文件。历史缺失图片保留占位，等待缓存或重试。</p><div id="messages"></div><button id="more">加载更早记录</button></section></main>
+<footer>原始消息与图片仅保存在本机。本版保存与展示图片，尚未接入 OCR 或视觉模型。</footer></body></html>

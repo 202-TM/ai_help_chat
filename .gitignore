@@ -8,8 +8,19 @@ venv/
 work/
 .DS_Store
 
-# 每个人自己的关系设置，不进仓库（.gitignore 里 # 只能整行注释，写在模式后面会变成模式的一部分）
+# 每个人自己的关系设置与本地聊天归档数据，绝不进仓库
 config.json
+**/config.json
+!**/config.example.json
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.db-*
+**/*.log
+**/*.pid
+**/*.lock
+services/qq_chat_archive/data/
+services/qq_chat_archive/backups/
 # 根目录下的临时截图（docs/ 里的照常提交）
 /*.png
 wechat_probe.png
