@@ -1,4 +1,4 @@
-﻿"""QQ & WeChat conversations backed by QQ-Chat-Archive and Moect local databases."""
+"""QQ & WeChat conversations backed by QQ-Chat-Archive and Moect local databases."""
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from datetime import datetime
@@ -301,6 +301,8 @@ class QQGroupPane(QWidget):
         self._stopping = False
         self._qq_catalog_polling = False
         self._qq_catalog_ticks = 0
+        self._qq_health_ticks = 0
+        self._active_sync_inflight = False
         self._qq_local_polling = False
         self._qq_local_stamp = None
 
@@ -793,8 +795,25 @@ class QQGroupPane(QWidget):
                 self._qq_catalog_ticks -= 1
             if self.settings and self._active_title == ARCHIVED_GROUP_CHAT:
                 self._http(f"http://127.0.0.1:{self.settings['port']}/health", self.settings["token"], self._on_bridge_health)
-            if self.archive_online and not self.archive_source_online:
+            self._qq_health_ticks -= 1
+            if self.archive_online and (not self.archive_source_online or self._qq_health_ticks <= 0):
+                self._qq_health_ticks = 3
                 self._http(f"{self.archive_base}/health", self.archive_token, self._on_archive_health)
+                active_meta = self._meta_by_title.get(self._active_title, {})
+                if (
+                    self.archive_source_online
+                    and active_meta.get("platform") == "qq"
+                    and not self._active_sync_inflight
+                    and self._active_title not in self._fetching_titles
+                ):
+                    self._active_sync_inflight = True
+                    sync_title = self._active_title
+                    self._http(
+                        f"{self.archive_base}/api/sync-peer",
+                        self.archive_token,
+                        lambda code, data, t=sync_title: self._on_periodic_sync_peer(t, code, data),
+                        payload={"kind": active_meta["kind"], "peer": active_meta["peer"]},
+                    )
         elif self.account and self.archive_db_path.is_file():
             self._schedule_qq_local_poll()
         elif self.settings:
@@ -913,6 +932,17 @@ class QQGroupPane(QWidget):
             meta = self._meta_by_title.get(self._active_title, {})
             if meta.get("platform") == "qq":
                 self._fetch_conversation_messages(self._active_title, sync_live=True)
+
+    def _on_periodic_sync_peer(self, title: str, code, data):
+        self._active_sync_inflight = False
+        if code != 200:
+            return
+        try:
+            body = json.loads(bytes(data))
+        except ValueError:
+            return
+        if isinstance(body, dict) and int(body.get("added") or 0) > 0:
+            self._fetch_conversation_messages(title, incoming=False)
 
     def _ensure_archive_service_running(self, *, bridge_only: bool = False):
         """Auto-start local archive/bridge ONLY from trusted installation roots on connection-refused."""

@@ -130,7 +130,7 @@ class Store:
     def mappings(self):
         return {r['uin']: r['uid'] for r in self.db.execute('SELECT uid,uin FROM contacts WHERE uin IS NOT NULL')}
 
-    def journal(self, source, event):
+    def journal(self, source, event, *, commit=True):
         payload = dumps(event)
         hashed = hashlib.sha256(payload.encode()).hexdigest()
         # An event without a message id cannot safely be deduplicated by content.
@@ -140,7 +140,8 @@ class Store:
             'INSERT OR IGNORE INTO raw_events(source,payload_hash,payload,received) VALUES(?,?,?,?)',
             (source, hashed, payload, time.time()),
         )
-        self.db.commit()  # Receipt is durable before parsing, fetching media or yielding back to WS.
+        if commit:
+            self.db.commit()  # Receipt is durable before parsing, fetching media or yielding back to WS.
         return cur.lastrowid if cur.rowcount else 0
 
     def upsert(self, m):

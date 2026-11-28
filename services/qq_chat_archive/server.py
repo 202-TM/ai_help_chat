@@ -171,12 +171,16 @@ class Archive:
 
     async def _drain_raw_batch(self):
         try:
-            rows = self.store.db.execute('SELECT * FROM raw_events WHERE processed=0 ORDER BY id LIMIT 100').fetchall()
+            rows = self.store.db.execute('SELECT * FROM raw_events WHERE processed=0 ORDER BY id LIMIT 150').fetchall()
         except sqlite3.OperationalError:
             return 0
+        if not rows:
+            return 0
         processed_count = 0
+        touched = False
         for row in rows:
             try:
+                self.store.db.execute('SAVEPOINT sp_raw_row')
                 event = json.loads(row['payload'])
                 if event.get('notice_type') in ('group_recall', 'friend_recall'):
                     done = self.store.recall(row['source'], event, self.config['account'])
@@ -191,19 +195,29 @@ class Archive:
                         self.store.upsert(m)
                     status = 1
                 self.store.db.execute('UPDATE raw_events SET processed=?,error=NULL WHERE id=?', (status, row['id']))
-                self.store.commit()
+                self.store.db.execute('RELEASE SAVEPOINT sp_raw_row')
                 processed_count += 1
+                touched = True
             except sqlite3.OperationalError:
-                # Transient lock contention: preserve processed=0 so event is retried without data loss.
+                # Transient lock contention: roll back current savepoint and commit already-staged rows if possible.
                 with contextlib.suppress(sqlite3.Error):
-                    self.store.db.rollback()
+                    self.store.db.execute('ROLLBACK TO SAVEPOINT sp_raw_row')
+                    self.store.db.execute('RELEASE SAVEPOINT sp_raw_row')
                 break
             except Exception as e:
                 with contextlib.suppress(sqlite3.Error):
-                    self.store.db.rollback()
+                    self.store.db.execute('ROLLBACK TO SAVEPOINT sp_raw_row')
+                    self.store.db.execute('RELEASE SAVEPOINT sp_raw_row')
                     self.store.db.execute('UPDATE raw_events SET processed=-1,error=? WHERE id=?', (type(e).__name__, row['id']))
-                    self.store.commit()
+                    touched = True
                 LOG.exception('Event normalization failed for journal row %s', row['id'])
+        if touched:
+            try:
+                self.store.commit()
+            except sqlite3.OperationalError:
+                with contextlib.suppress(sqlite3.Error):
+                    self.store.db.rollback()
+                return 0
         return processed_count
 
     async def raw_worker(self):
@@ -306,6 +320,7 @@ class Archive:
                     if not events:
                         complete = True
                         break
+                    page_added = 0
                     for raw in events:
                         event = dict(raw)
                         event['self_id'] = self.config['account']
@@ -316,10 +331,13 @@ class Archive:
                             event['group_id'] = conv['peer_uin']
                         elif sender == str(self.config['account']):
                             event['target_id'] = conv['peer_uin']
-                        if self.store.journal(self.source, event):
+                        if self.store.journal(self.source, event, commit=False):
                             result['events'] += 1
+                            page_added += 1
+                    if page_added:
+                        self.store.commit()
                     oldest = min(events, key=lambda x: int(x.get('time') or 0))
-                    if int(oldest.get('time') or 0) <= cutoff:
+                    if page_added == 0 or int(oldest.get('time') or 0) <= cutoff:
                         complete = True
                         break
                     next_anchor = str(oldest.get('message_id') or '')
@@ -422,7 +440,7 @@ class Archive:
         else:
             params.update(message_id=0, reverse_order=True)
         try:
-            data = await asyncio.wait_for(self.rpc(action, params), timeout=3.5)
+            data = await asyncio.wait_for(self.rpc(action, params), timeout=5.0)
             events = data.get('messages', []) if isinstance(data, dict) else []
             added = 0
             max_raw_id = 0
@@ -436,11 +454,13 @@ class Archive:
                     event['group_id'] = peer_uin
                 elif sender == acc:
                     event['target_id'] = peer_uin
-                rid = self.store.journal(self.source or 'snowluma', event)
+                rid = self.store.journal(self.source or 'snowluma', event, commit=False)
                 if rid:
                     added += 1
                     if rid > max_raw_id:
                         max_raw_id = rid
+            if added:
+                self.store.commit()
             drained = True
             if max_raw_id:
                 for _ in range(25):

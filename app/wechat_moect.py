@@ -89,15 +89,19 @@ def derive_sqlcipher_mac_key(raw_key: bytes, salt: bytes) -> bytes:
     return hashlib.pbkdf2_hmac("sha512", raw_key, mac_salt, 2, dklen=32)
 
 
+_ZERO_PAGE = b"\x00" * _PAGE_SIZE
+
+
 def compute_sqlcipher_page_mac(page_without_mac: bytes | memoryview, pgno: int, mac_key: bytes) -> bytes:
     """Compute 64B HMAC-SHA512 over ciphertext + 16B IV + little-endian 1-based page number."""
     start = 16 if pgno == 1 else 0
-    msg = bytes(page_without_mac[start:_MAC_OFFSET]) + struct.pack("<I", pgno)
-    return hmac.new(mac_key, msg, hashlib.sha512).digest()
+    h = hmac.new(mac_key, page_without_mac[start:_MAC_OFFSET], hashlib.sha512)
+    h.update(struct.pack("<I", pgno))
+    return h.digest()
 
 
 def decrypt_sqlcipher_page(
-    page: bytes,
+    page: bytes | memoryview,
     pgno: int,
     raw_key: bytes,
     aes_algo=None,
@@ -108,12 +112,15 @@ def decrypt_sqlcipher_page(
 
     if len(page) != _PAGE_SIZE:
         raise ValueError(f"Incomplete SQLCipher page {pgno}: {len(page)} bytes")
+    if pgno > 1 and page == _ZERO_PAGE:
+        # Uninitialized preallocated tail pages in large WCDB/SQLCipher shards (e.g. >1GB message_*.db)
+        return _ZERO_PAGE
     if mac_key is not None:
         expected_mac = compute_sqlcipher_page_mac(page, pgno, mac_key)
         if not hmac.compare_digest(expected_mac, page[_MAC_OFFSET:_PAGE_SIZE]):
             raise ValueError(f"SQLCipher HMAC verification failed on page {pgno}")
     algo = aes_algo if aes_algo is not None else algorithms.AES(raw_key)
-    iv = page[_IV_OFFSET : _IV_OFFSET + 16]
+    iv = bytes(page[_IV_OFFSET : _IV_OFFSET + 16])
     if pgno == 1:
         ct = page[16:_IV_OFFSET]
         dec = bytearray(Cipher(algo, modes.CBC(iv)).decryptor().update(ct))
@@ -655,10 +662,10 @@ class MoectReader:
                             out_chunk = bytearray(len(buf))
                             for off in range(0, len(buf), _PAGE_SIZE):
                                 pgno += 1
-                                page = bytes(mv[off : off + _PAGE_SIZE])
-                                page_ivs.extend(page[_IV_OFFSET : _IV_OFFSET + 16])
+                                page_mv = mv[off : off + _PAGE_SIZE]
+                                page_ivs.extend(page_mv[_IV_OFFSET : _IV_OFFSET + 16])
                                 out_chunk[off : off + _PAGE_SIZE] = decrypt_sqlcipher_page(
-                                    page, pgno, raw_key, aes_algo, mac_key=mac_key
+                                    page_mv, pgno, raw_key, aes_algo, mac_key=mac_key
                                 )
                             dst.write(out_chunk)
                     # Post-scan consistency verification: ensure WeChat did not checkpoint mid-stream
@@ -842,6 +849,26 @@ class MoectReader:
                         return
                     finally:
                         conn.close()
+
+            if enc_size > _MEM_TIER_MAX_BYTES and snap_file and snap_file.is_file() and rel_backslash not in self._disk_dbs:
+                try:
+                    enc_st = enc_file.stat()
+                    snap_st = snap_file.stat()
+                    wal_st = wal_file.stat() if wal_file.is_file() else None
+                    if (
+                        enc_st.st_size == snap_st.st_size
+                        and enc_st.st_mtime_ns <= snap_st.st_mtime_ns
+                        and (wal_st is None or wal_st.st_size <= 32 or wal_st.st_mtime_ns <= snap_st.st_mtime_ns)
+                    ):
+                        stamp = (str(snap_file), snap_st.st_mtime_ns, snap_st.st_size)
+                        if if_changed_from is not None and stamp == if_changed_from:
+                            yield None, stamp
+                            return
+                        with contextlib.closing(sqlite3.connect(f"file:{snap_file.as_posix()}?mode=ro", uri=True, timeout=5)) as conn:
+                            yield conn, stamp
+                        return
+                except OSError:
+                    pass
 
             if enc_size > 0:
                 disk_path = self._prepare_disk_db(rel_backslash, rel_posix, enc_file, wal_file, raw_key, expected_salt)
