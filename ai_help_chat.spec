@@ -4,7 +4,7 @@ onedir 不是 onefile：PySide6 + onnxruntime 打出来 ~150MB，onefile 每次�
 只在 Windows 上跑，下面的 collect_all 也只认 Windows 上装好的那几个包。"""
 from PyInstaller.utils.hooks import collect_all
 
-NAME = "jev-chat-windows"
+NAME = "ai_help_chat"
 
 hiddenimports = [
     # spawn 出来的采集子进程按名字 import app.worker，再顺着它拉 capture/ocr；
@@ -15,7 +15,6 @@ hiddenimports = [
     "core.llm", "core.privacy",
 ]
 datas, binaries = [], []
-datas += [("docs/wechat-mp.png", "docs")]  # 设置页底部的公众号长条横幅
 for pkg in (
     "rapidocr_onnxruntime",  # .onnx 模型 + config.yaml 是包数据，不收就是启动即炸
     "onnxruntime",           # capi 下面那堆 DLL
