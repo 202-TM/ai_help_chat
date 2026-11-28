@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把选中的候选填进微信输入框：写剪贴板 → 点输入框 → Ctrl+V。绝不发回车、绝不点发送。"""
+"""把选中的候选填进聊天输入框：写剪贴板 → 点输入框 → Ctrl+V。绝不发回车、绝不点发送。"""
 import ctypes
 import ctypes.wintypes as w
 import time
@@ -66,7 +66,7 @@ def fill(hwnd, area, text):
         u32.AttachThreadInput(our_tid, fg_tid, True)
         u32.SetForegroundWindow(hwnd)
         u32.AttachThreadInput(our_tid, fg_tid, False)
-        time.sleep(0.15)  # 给微信一点时间响应前台切换
+        time.sleep(0.15)  # 给聊天软件一点时间响应前台切换
 
     old = w.POINT()
     u32.GetCursorPos(ctypes.byref(old))

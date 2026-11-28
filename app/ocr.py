@@ -53,10 +53,13 @@ def who_said(chat, box, app: ChatApp = DEFAULT):
     绿底 → me；非绿且文字对底色对比度 ≥150 → her；其余（引用块、群里的发言人名、时间戳、系统提示、
     链接卡片描述——都是灰字，对比度 80~95）→ "gray"。
     实测：气泡正文对比度 178~208，me 绿泡 142~150，灰字 ≤ 93。深浅主题都靠这套。
-    哪种底色算 "me" 由 app.is_me 决定（微信绿 / KakaoTalk 黄）。
+    哪种底色算 "me" 由 app.is_me 决定（微信绿 / KakaoTalk 黄 / QQ 蓝）。
     墨高 = 框里最长一段连续有字的行数（OCR 框对小字有固定 padding、还会蹭到上下行，不能拿框高比大小）。"""
     xs, ys = [p[0] for p in box], [p[1] for p in box]
-    reg = chat[int(min(ys)):int(max(ys)), int(min(xs)):int(max(xs))].astype(int)
+    pad = app.probe_pad
+    ymin, ymax = max(0, int(min(ys)) - pad), min(chat.shape[0], int(max(ys)) + pad)
+    xmin, xmax = max(0, int(min(xs)) - pad), min(chat.shape[1], int(max(xs)) + pad)
+    reg = chat[ymin:ymax, xmin:xmax].astype(int)
     if reg.size == 0:
         return None, None, 0
     vals, cnt = np.unique(reg.reshape(-1, 3), axis=0, return_counts=True)
@@ -71,7 +74,7 @@ def who_said(chat, box, app: ChatApp = DEFAULT):
     for r in (diff > 60).any(axis=1):
         best = best + 1 if r else 0
         ink_h = max(ink_h, best)
-    if app.is_me(bg):  # 自己的气泡：微信是绿色，KakaoTalk 是 #FEE500（见 app/chatapps.py）
+    if app.is_me(bg):  # 自己的气泡：微信绿、KakaoTalk #FEE500、QQ #0099FF（见 app/chatapps.py）
         return "me", bg, ink_h
     return ("her" if diff.max() >= 150 else "gray"), bg, ink_h
 
