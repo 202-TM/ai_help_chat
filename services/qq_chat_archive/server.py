@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import secrets
+import socket
 import sqlite3
 import threading
 import time
@@ -33,6 +34,44 @@ def _is_placeholder(value: str) -> bool:
         return True
     upper = s.upper()
     return upper.startswith('CHANGE_ME') or upper.startswith('YOUR_') or '<' in s or '>' in s
+
+
+def _local_ipv4() -> set[str]:
+    """本机在局域网里的 IPv4，用于 lan_access 时放行 Host 校验。"""
+    addresses: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = str(info[4][0])
+            if address and not address.startswith('127.'):
+                addresses.add(address)
+    except OSError:
+        pass
+    try:
+        # 主机名解析不一定覆盖当前上网网卡；用一个不发包的 UDP connect 取主地址。
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(('8.8.8.8', 80))
+            address = str(probe.getsockname()[0])
+            if address and not address.startswith('127.'):
+                addresses.add(address)
+        finally:
+            probe.close()
+    except OSError:
+        pass
+    return addresses
+
+
+def _host_entry(value, port: int) -> str:
+    """把配置里的 host 归一成 request.host 的 `name:port` 形式。"""
+    text = str(value or '').strip().lower()
+    if '://' in text:
+        text = text.split('://', 1)[1]
+    text = text.split('/', 1)[0]
+    if not text:
+        return ''
+    if ':' not in text:
+        text = f'{text}:{port}'
+    return text
 
 
 def validate_archive_config(config: dict):
@@ -721,7 +760,17 @@ ARCHIVE_KEY = web.AppKey('archive', Archive)
 
 def make_app(root, config):
     archive = Archive(root, config)
-    allowed_hosts = {f'127.0.0.1:{config["port"]}', f'localhost:{config["port"]}'}
+    port = config['port']
+    allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+    allowed_hosts |= {
+        entry for entry in (_host_entry(host, port) for host in (config.get('allowed_hosts') or [])) if entry
+    }
+    if config.get('lan_access'):
+        # 手机访问时 Host 是电脑的局域网 IP；只在显式开启后放行。
+        allowed_hosts |= {f'{ip}:{port}' for ip in _local_ipv4()}
+        hostname = socket.gethostname().strip().lower()
+        if hostname:
+            allowed_hosts.add(f'{hostname}:{port}')
     allowed_origins = {'http://' + host for host in allowed_hosts}
 
     @web.middleware

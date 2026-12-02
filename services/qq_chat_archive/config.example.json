@@ -3,6 +3,8 @@
   "port": 6296,
   "source_token": "REPLACE_WITH_RANDOM_SOURCE_TOKEN",
   "ui_token": "REPLACE_WITH_RANDOM_UI_TOKEN",
+  "lan_access": false,
+  "allowed_hosts": [],
   "qqdump_dir": "C:/Path/To/QQ-Dump",
   "profile_db": "C:/Path/To/QQ-Dump/data/YOUR_QQ_UIN/profile_info.db",
   "message_db": "C:/Path/To/QQ-Dump/data/YOUR_QQ_UIN/nt_msg.db",

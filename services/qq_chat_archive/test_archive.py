@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 _ARCHIVE_DIR = str(Path(__file__).resolve().parent)
 if _ARCHIVE_DIR not in sys.path:
@@ -206,6 +207,60 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 302)
             self.assertEqual(r.headers.get('Location'), '/#token=test-ui')
             self.assertIsNone(r.headers.get('Set-Cookie'))
+
+    async def test_static_assets_are_public(self):
+        async with self.client.get(self.url+'/static/index.html') as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.text(), '<html>Archive</html>')
+        async with self.client.get(self.url+'/static/missing.js') as r:
+            self.assertEqual(r.status, 404)
+
+    async def test_configured_and_lan_hosts_are_opt_in(self):
+        baseline={'account':ACCOUNT,'port':6296,'capture_mode':'all','source_token':'test-source',
+            'ui_token':'test-ui','media_roots':[str(self.root/'cache')],
+            'profile_db':str(self.root/'absent.db'),'backfill_conversations':0,
+            'jev_group':{'id':'30003','name':'示例群聊','token':'test-group',
+                'source_token':'test-bridge-source','port':6296}}
+
+        async def request_hosts(config, cases):
+            app=make_app(self.root, config)
+            runner=web.AppRunner(app)
+            await runner.setup()
+            site=web.TCPSite(runner,'127.0.0.1',0)
+            await site.start()
+            port=site._server.sockets[0].getsockname()[1]
+            try:
+                async with aiohttp.ClientSession() as client:
+                    statuses=[]
+                    for host, path in cases:
+                        async with client.get(f'http://127.0.0.1:{port}{path}',
+                            headers={'Host':host,'Authorization':'Bearer test-ui'}) as response:
+                            statuses.append(response.status)
+                    return statuses
+            finally:
+                await runner.cleanup()
+
+        # 显式允许列表：可带 scheme / 不带端口，统一归一为 host:port。
+        statuses=await request_hosts(dict(baseline, allowed_hosts=['http://192.168.1.50:6296']), [
+            ('192.168.1.50:6296', '/'),
+            ('192.168.1.50:6296', '/api/status'),
+            ('evil.example:6296', '/'),
+            ('evil.example:6296', '/static/index.html'),
+        ])
+        self.assertEqual(statuses, [200, 200, 403, 403])
+
+        statuses=await request_hosts(dict(baseline, allowed_hosts=['192.168.1.50']), [
+            ('192.168.1.50:6296', '/'),
+        ])
+        self.assertEqual(statuses, [200])
+
+        # lan_access 只放行本机实际局域网地址，仍需 token 访问 API。
+        with patch('server._local_ipv4', return_value={'10.0.0.5'}):
+            statuses=await request_hosts(dict(baseline, lan_access=True), [
+                ('10.0.0.5:6296', '/'),
+                ('10.0.0.6:6296', '/'),
+            ])
+        self.assertEqual(statuses, [200, 403])
 
     async def test_invalid_or_placeholder_config_is_rejected(self):
         from server import validate_archive_config

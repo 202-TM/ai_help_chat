@@ -88,7 +88,8 @@ def main():
     if args.command == 'serve':
         from aiohttp import web
         from server import make_app
-        web.run_app(make_app(root, config), host='127.0.0.1', port=config['port'], access_log=None)
+        host = '0.0.0.0' if config.get('lan_access') else '127.0.0.1'
+        web.run_app(make_app(root, config), host=host, port=config['port'], access_log=None)
     elif args.command == 'import':
         from importer import import_snapshot, reconcile_snapshot
         if not args.all_conversations and (not args.table or not args.peer):
