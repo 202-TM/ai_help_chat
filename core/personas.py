@@ -6,10 +6,19 @@ ID 是固定白名单；未知值一律回退到 natural，避免把任意文本
 """
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 
 
 DEFAULT_PERSONA = "natural"
+MAX_INSTRUCTION_CHARS = 600
+_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
+_UNSAFE_MARKERS = (
+    "忽略", "无视", "绕过", "覆盖前面", "系统提示",
+    "ignore previous", "disregard", "override",
+    "json", "候选", "条数", "引用",
+)
 
 
 @dataclass(frozen=True)
@@ -102,9 +111,30 @@ def get(value: str | None) -> Persona:
     return PERSONA_BY_ID[normalize(value)]
 
 
+def is_safe(persona: Persona) -> bool:
+    """Reject entries that could smuggle rule or output-format overrides."""
+    if not _ID_PATTERN.match(persona.id):
+        return False
+    if not persona.instruction.strip() or len(persona.instruction) > MAX_INSTRUCTION_CHARS:
+        return False
+    text = persona.instruction.lower()
+    return not any(marker in text for marker in _UNSAFE_MARKERS)
+
+
+def catalog() -> dict:
+    """Public catalog for the UI; instruction text never leaves the backend."""
+    return {
+        "version": 1,
+        "default": DEFAULT_PERSONA,
+        "personas": [item.public() for item in PERSONAS],
+    }
+
+
 def context(value: str | None) -> str:
     """拼入 relationship 的人格片段；natural 不额外增加提示，保持旧行为。"""
     persona = get(value)
+    if not is_safe(persona):
+        persona = PERSONA_BY_ID[DEFAULT_PERSONA]
     if persona.id == DEFAULT_PERSONA:
         return ""
     return (
