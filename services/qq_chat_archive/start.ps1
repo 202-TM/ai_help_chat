@@ -1,5 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $archiveRoot = $PSScriptRoot
+$pythonPath = Join-Path $archiveRoot '.venv\Scripts\python.exe'
+if (-not (Test-Path -LiteralPath $pythonPath)) {
+    $pythonPath = Join-Path $archiveRoot '..\..\.venv\Scripts\python.exe'
+}
+if (-not (Test-Path -LiteralPath $pythonPath)) { throw 'Python environment not found.' }
 $config = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $archiveRoot 'config.json') | ConvertFrom-Json
 $url = 'http://127.0.0.1:' + $config.port
 
@@ -16,7 +21,7 @@ try {
         $healthy = $health.service -eq 'QQ Chat Archive'
     } catch {}
     if (-not $healthy -and $null -ne $lockStream) {
-        $archiveProcess = Start-Process -FilePath (Join-Path $archiveRoot '.venv\Scripts\python.exe') -ArgumentList '-B -u archive.py serve' -WorkingDirectory $archiveRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $archiveRoot 'service.stdout.log') -RedirectStandardError (Join-Path $archiveRoot 'service.stderr.log') -PassThru
+        $archiveProcess = Start-Process -FilePath $pythonPath -ArgumentList '-B -u archive.py serve' -WorkingDirectory $archiveRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $archiveRoot 'service.stdout.log') -RedirectStandardError (Join-Path $archiveRoot 'service.stderr.log') -PassThru
         for ($attempt = 0; $attempt -lt 120; $attempt++) {
             Start-Sleep -Milliseconds 300
             try {
@@ -45,7 +50,7 @@ try {
         } catch {}
         if (-not $groupRunning -and $null -ne $lockStream) {
             $groupLaunch = @{
-                FilePath = (Join-Path $archiveRoot '.venv\Scripts\python.exe')
+                FilePath = $pythonPath
                 ArgumentList = '-B -u group_bridge.py'
                 WorkingDirectory = $archiveRoot
                 WindowStyle = 'Hidden'

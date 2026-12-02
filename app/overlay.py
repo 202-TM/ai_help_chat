@@ -446,7 +446,7 @@ class Overlay:
         self.chatBox.currentIndexChanged.connect(self._on_chat_selected)
         chat_row.addWidget(self.chatBox, 1)
         self.followCheck = bind(CheckBox(""), "自动跟随")
-        self.followCheck.setChecked(True)
+        self.followCheck.setChecked(False)
         self.followCheck.setToolTip("开启：自动切到刚收到新消息的会话或当前前台窗口；关闭：固定停留在你手选的会话")
         self.followCheck.stateChanged.connect(self._on_follow_changed)
         chat_row.addWidget(self.followCheck)
@@ -1730,6 +1730,8 @@ class Overlay:
         self.qqGroup.setVisible(archived)
         if archived:
             self.qqGroup.set_active_chat(title)
+        else:
+            self.qqGroup.set_active_chat("")
         self.historyButton.setVisible(not archived)
         self.feed.setVisible(not archived and self._ocr_history_open)
         loading = archived and self.qqGroup.is_loading(title)
