@@ -1,5 +1,7 @@
 # ai_help_chat
 
+要在 Codex 中按会话、日期和关键词查询本机 QQ 或微信记录，可使用仓库自带的 [ai-help-chat-query 技能](.agents/skills/ai-help-chat-query/SKILL.md)。
+
 聊天回复辅助：读取当前聊天窗口（本地离线 OCR），判断对方意图、情绪和风险，生成 3 条候选回复，填入输入框；**发送永远手动**。
 
 本仓库为当前本地个人开发版本，主要特性：
