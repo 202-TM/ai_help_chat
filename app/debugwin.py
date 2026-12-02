@@ -6,8 +6,9 @@ from datetime import datetime
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import PlainTextEdit
+from qfluentwidgets import PlainTextEdit, setCustomStyleSheet
 from app.i18n import T
+from app import ui_theme as ui
 
 # (kind, 画框的色, 色的中文, 这类是什么)：跟设置页那条提示一个口径
 _KINDS = (("me", "#18794e", "绿", "我"), ("her", "#1f6fd0", "蓝", "对方"),
@@ -30,9 +31,9 @@ class _Canvas(QWidget):
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#1b1f1d"))
+        p.fillRect(self.rect(), QColor(ui.BG))
         if self.img is None:
-            p.setPen(QColor("#9aa6a0"))
+            p.setPen(QColor(ui.MUTED))
             p.drawText(self.rect(), Qt.AlignCenter,
                        T("等待画面…") + "\n" + T("开着采集，聊天窗口有动静就会有帧"))
             return
@@ -79,6 +80,8 @@ class DebugWindow(QWidget):
         self.on_close = on_close
         self.setWindowFlags(Qt.Tool)
         self.resize(900, 650)
+        self.setObjectName("debugWindow")
+        self.setStyleSheet(f"QWidget#debugWindow {{ background: {ui.BG}; }}")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 8)
         outer.setSpacing(8)
@@ -89,10 +92,13 @@ class DebugWindow(QWidget):
         self.info = PlainTextEdit(self)
         self.info.setReadOnly(True)
         self.info.setFixedWidth(300)
+        info_qss = (f"PlainTextEdit {{ background: {ui.SURFACE}; color: {ui.TEXT};"
+                    f" border: 1px solid {ui.LINE}; border-radius: 6px; }}")
+        setCustomStyleSheet(self.info, info_qss, info_qss)
         row.addWidget(self.info)
         outer.addLayout(row)
         self.status = QLabel(self)
-        self.status.setStyleSheet("color: #68776f;")
+        self.status.setStyleSheet(f"color: {ui.MUTED};")
         outer.addWidget(self.status)
         self.retranslate()
 

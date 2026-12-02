@@ -1,17 +1,36 @@
+/* 移动优先的聊天归档界面：像素网格切屏、五类按钮、轻触音效。
+   所有消息文本用 textContent 写入，不拼接 HTML。 */
 const TOKEN_KEY = 'qq_archive_ui_token';
+const SOUND_KEY = 'qq_archive_sound';
+
 (() => {
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
   const q = new URLSearchParams(location.search);
   const tok = hash.get('token') || q.get('token');
   if (tok) {
     localStorage.setItem(TOKEN_KEY, tok);
-    history.replaceState(null, '', location.pathname);
+    const clean = new URLSearchParams(location.search);
+    clean.delete('token');
+    const search = clean.toString();
+    history.replaceState(null, '', location.pathname + (search ? '?' + search : ''));
   }
 })();
 
-let selected = null, cursor = null, loadSeq = 0, activeAbort = null, activeBlobs = [];
-const $ = id => document.getElementById(id);
-const number = n => Number(n || 0).toLocaleString('zh-CN');
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => Array.from(document.querySelectorAll(selector));
+const number = (value) => Number(value || 0).toLocaleString('zh-CN');
+const mobile = () => matchMedia('(max-width: 899px)').matches;
+
+const state = {
+  selected: null,
+  cursors: { messages: null, search: null },
+  seq: 0,
+  abort: null,
+  blobs: [],
+  view: 'sessions',
+  detail: false,
+  sessionsSig: '',
+};
 
 function authHeaders(extra = {}) {
   const tok = localStorage.getItem(TOKEN_KEY) || '';
@@ -26,148 +45,424 @@ async function api(path, options = {}) {
 }
 
 function node(tag, text, className) {
-  const e = document.createElement(tag);
-  if (text !== undefined) e.textContent = text;
-  if (className) e.className = className;
-  return e;
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (className) el.className = className;
+  return el;
 }
 
 function clearBlobs() {
-  while (activeBlobs.length) URL.revokeObjectURL(activeBlobs.pop());
+  while (state.blobs.length) URL.revokeObjectURL(state.blobs.pop());
+}
+
+/* ---------- 轻触音效（等效合成，不依赖外部资源） ---------- */
+const Sound = {
+  ctx: null,
+  muted: localStorage.getItem(SOUND_KEY) === 'off',
+  last: 0,
+  play() {
+    if (this.muted) return;
+    const now = performance.now();
+    if (now - this.last < 90) return;
+    this.last = now;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = this.ctx || (this.ctx = new Ctx());
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const t = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(1900, t);
+      osc.frequency.exponentialRampToValueAtTime(900, t + 0.03);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.07, t + 0.004);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.06);
+    } catch (_) { /* 音效只是附加反馈 */ }
+  },
+  toggle() {
+    this.muted = !this.muted;
+    localStorage.setItem(SOUND_KEY, this.muted ? 'off' : 'on');
+    return this.muted;
+  },
+};
+
+function isPlayable(target) {
+  const el = target.closest('button, .pf-btn, .chip, .tab, [role="button"]');
+  if (!el) return null;
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.hidden) return null;
+  if (!el.offsetParent && getComputedStyle(el).position !== 'fixed') return null;
+  return el;
+}
+
+function bindSound() {
+  const tick = (event) => { if (isPlayable(event.target)) Sound.play(); };
+  document.addEventListener('pointerover', tick, { passive: true });
+  document.addEventListener('click', tick);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') tick(event);
+  });
+  $('#mute').addEventListener('click', () => {
+    const muted = Sound.toggle();
+    syncMute();
+    if (!muted) Sound.play();
+  });
+  syncMute();
+}
+
+function syncMute() {
+  const button = $('#mute');
+  button.classList.toggle('pressed', !Sound.muted);
+  button.setAttribute('aria-pressed', String(!Sound.muted));
+  button.title = Sound.muted ? '音效已关闭' : '音效已开启';
+  $('#mute-icon').textContent = Sound.muted ? '⨯' : '♪';
+}
+
+/* ---------- 像素网格切屏 ---------- */
+const Transition = {
+  busy: false,
+  cells: [],
+  init() {
+    const mask = $('#mask');
+    const frag = document.createDocumentFragment();
+    for (let row = 0; row < 10; row += 1) {
+      for (let col = 0; col < 16; col += 1) {
+        const cell = document.createElement('i');
+        cell.dataset.d = String(((col * 7 + row * 3) % 160) / 160);
+        frag.append(cell);
+      }
+    }
+    mask.append(frag);
+    this.cells = Array.from(mask.children);
+  },
+  reduced() {
+    return matchMedia('(prefers-reduced-motion: reduce)').matches;
+  },
+  play(swap) {
+    if (this.busy) return false;
+    if (this.reduced()) {
+      swap();
+      return true;
+    }
+    this.busy = true;
+    const mask = $('#mask');
+    mask.classList.add('on');
+    this.cells.forEach((cell) => {
+      cell.style.transitionDelay = (Number(cell.dataset.d) * 110).toFixed(0) + 'ms';
+      cell.classList.add('on');
+    });
+    setTimeout(() => {
+      try {
+        swap();
+      } finally {
+        this.cells.forEach((cell) => {
+          cell.style.transitionDelay = ((1 - Number(cell.dataset.d)) * 110).toFixed(0) + 'ms';
+          cell.classList.remove('on');
+        });
+        setTimeout(() => {
+          mask.classList.remove('on');
+          this.busy = false;
+        }, 260);
+      }
+    }, 230);
+    return true;
+  },
+};
+
+/* ---------- 视图切换 ---------- */
+const VIEWS = ['sessions', 'search', 'status'];
+
+function setView(name) {
+  state.view = name;
+  state.detail = false;
+  document.body.classList.remove('detail');
+  VIEWS.forEach((view) => { $('#view-' + view).hidden = view !== name; });
+  $$('.tab').forEach((tab) => {
+    if (tab.dataset.view === name) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  });
+}
+
+function go(name) {
+  if (name === state.view && !state.detail) return;
+  Transition.play(() => {
+    setView(name);
+    window.scrollTo(0, 0);
+    const heading = $('#view-' + name + ' h2');
+    if (heading) heading.focus({ preventScroll: true });
+  });
+}
+
+function openDetail() {
+  if (!mobile()) return;
+  Transition.play(() => {
+    document.body.classList.add('detail');
+    state.detail = true;
+    window.scrollTo(0, 0);
+    $('#title').focus({ preventScroll: true });
+  });
+}
+
+function closeDetail(focusTarget) {
+  Transition.play(() => {
+    document.body.classList.remove('detail');
+    state.detail = false;
+    if (focusTarget) focusTarget.focus({ preventScroll: true });
+  });
+}
+
+/* ---------- 会话 ---------- */
+function renderSessions(rows) {
+  const list = $('#sessions');
+  const signature = JSON.stringify(rows.map((conversation) => [
+    conversation.kind, conversation.peer, conversation.display_name, conversation.count,
+  ]));
+  if (signature === state.sessionsSig) return;
+  state.sessionsSig = signature;
+  if (!rows.length) {
+    list.replaceChildren(node('p', '还没有会话记录。历史导入完成后刷新即可。', 'empty'));
+    return;
+  }
+  list.replaceChildren(...rows.map((conversation) => {
+    const name = conversation.display_name || conversation.peer_uin;
+    const button = node('button', undefined, 'session');
+    button.type = 'button';
+    button.append(
+      node('b', name),
+      node('small', `${conversation.kind === 'group' ? '群聊' : '私聊'} · ${number(conversation.count)} 条`),
+    );
+    if (state.selected && state.selected.peer === conversation.peer
+        && state.selected.kind === conversation.kind) {
+      button.setAttribute('aria-current', 'true');
+    }
+    button.addEventListener('click', () => selectSession(conversation, name, button));
+    return button;
+  }));
+}
+
+async function loadSessions() {
+  try {
+    renderSessions(await api('/api/conversations?account_only=1'));
+  } catch (error) {
+    state.sessionsSig = '';
+    $('#sessions').replaceChildren(node('p', error.message, 'error'));
+  }
+}
+
+async function selectSession(conversation, name, button) {
+  state.selected = conversation;
+  $('#title').textContent = name;
+  $('#all').classList.remove('chip--on');
+  $('#all').setAttribute('aria-pressed', 'false');
+  $$('.session').forEach((item) => item.removeAttribute('aria-current'));
+  if (button) button.setAttribute('aria-current', 'true');
+  openDetail();
+  await loadMessages(true);
+}
+
+/* ---------- 消息 ---------- */
+function renderMessage(message, showPeer) {
+  const item = node('article', undefined, 'msg');
+  const meta = node('div', undefined, 'meta');
+  meta.append(
+    node('strong', message.display_sender || message.sender_uin),
+    node('span', new Date(message.ts * 1000).toLocaleString('zh-CN', { hour12: false })),
+  );
+  if (showPeer) meta.append(node('span', `${message.kind === 'group' ? '群' : '私聊'} ${message.peer_uin}`));
+  if (message.revoked) meta.append(node('span', '已撤回'));
+  item.append(meta, node('div', message.revoked ? '[已撤回]' : message.text, 'text'));
+  if (!message.revoked && message.images && message.images.length) {
+    const images = node('div', undefined, 'images');
+    message.images.forEach((attachment) => {
+      if (attachment.state === 'saved') {
+        const link = node('a');
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const img = node('img');
+        img.loading = 'lazy';
+        img.alt = '已归档图片';
+        attachAuthImage(img, link, attachment.id);
+        link.append(img);
+        if (['preview', 'thumbnail'].includes(attachment.variant)) {
+          link.append(node('div', '预览图／缩略图', 'variant'));
+        }
+        images.append(link);
+      } else {
+        const labels = {
+          pending: '等待保存图片', processing: '正在保存图片',
+          retry: '图片保存待重试', missing: '图片缓存缺失',
+        };
+        images.append(node('span', labels[attachment.state] || attachment.state, 'missing'));
+      }
+    });
+    item.append(images);
+  }
+  return item;
 }
 
 async function attachAuthImage(img, link, id) {
   try {
-    const r = await fetch('/images/' + id, { headers: authHeaders() });
-    if (!r.ok) return;
-    const url = URL.createObjectURL(await r.blob());
-    activeBlobs.push(url);
+    const response = await fetch('/images/' + id, { headers: authHeaders() });
+    if (!response.ok) return;
+    const url = URL.createObjectURL(await response.blob());
+    state.blobs.push(url);
     img.src = url;
     link.href = url;
-  } catch {}
+  } catch (_) { /* 图片失败不影响文字 */ }
 }
 
-async function status() {
+async function loadMessages(reset = false, target = '#messages', filtered = false) {
+  const seq = ++state.seq;
+  if (state.abort) state.abort.abort();
+  const controller = new AbortController();
+  state.abort = controller;
+  const box = $(target);
+  const more = $('#more');
+  const cursorKey = filtered ? 'search' : 'messages';
+  more.disabled = true;
   try {
-    const s = await api('/api/status');
-    $('connection').textContent = s.source_connected ? '实时采集已连接' : '实时采集未连接 · 可浏览历史';
-    $('connection').className = s.source_connected ? 'online' : '';
-    const images = s.images;
+    if (reset) {
+      state.cursors[cursorKey] = null;
+      if (!filtered) clearBlobs();
+      box.replaceChildren();
+    }
+    const params = new URLSearchParams({ q: filtered ? $('#query').value : '', limit: 60, account_only: '1' });
+    const conversation = filtered ? null : state.selected;
+    if (conversation) {
+      params.set('kind', conversation.kind);
+      params.set('peer', conversation.peer);
+    }
+    if (!reset && state.cursors[cursorKey]) params.set('before', state.cursors[cursorKey]);
+    const rows = await api('/api/messages?' + params, { signal: controller.signal });
+    if (seq !== state.seq) return;
+    if (!rows.length && reset) {
+      box.append(node('p', filtered ? '没有找到匹配的文字。' : '没有找到记录，历史导入完成后刷新即可。', 'empty'));
+    }
+    // 接口按时间倒序返回；界面按时间正序阅读，加载更早记录时插到最前面。
+    const ordered = rows.slice().reverse();
+    if (reset) {
+      ordered.forEach((message) => box.append(renderMessage(message, !conversation)));
+    } else if (ordered.length) {
+      const before = box.scrollHeight;
+      const frag = document.createDocumentFragment();
+      ordered.forEach((message) => frag.append(renderMessage(message, !conversation)));
+      box.prepend(frag);
+      window.scrollBy(0, box.scrollHeight - before);
+    }
+    if (rows.length) {
+      state.cursors[cursorKey] = rows[rows.length - 1].ts + ':' + rows[rows.length - 1].id;
+    }
+    if (!filtered) {
+      more.hidden = rows.length < 60;
+      $('#msg-count').textContent = rows.length ? `${rows.length} 条` : '';
+    }
+  } catch (error) {
+    if (error.name !== 'AbortError' && seq === state.seq) {
+      box.replaceChildren(node('p', error.message, 'error'));
+    }
+  } finally {
+    if (seq === state.seq) {
+      state.abort = null;
+      more.disabled = false;
+    }
+  }
+}
+
+/* ---------- 状态 ---------- */
+async function loadStatus() {
+  const connection = $('#connection');
+  try {
+    const data = await api('/api/status');
+    connection.textContent = data.source_connected ? '实时采集已连接' : '实时采集未连接 · 可浏览历史';
+    connection.className = 'conn' + (data.source_connected ? ' online' : '');
+    const images = data.images || {};
     const values = [
-      ['私聊记录', s.messages.private],
-      ['群聊记录', s.messages.group],
+      ['私聊记录', data.messages.private],
+      ['群聊记录', data.messages.group],
       ['已保存图片', images.saved],
       ['等待处理', Number(images.pending || 0) + Number(images.processing || 0) + Number(images.retry || 0)],
       ['缺失图片', images.missing],
     ];
-    $('stats').replaceChildren(...values.map(([title, value]) => {
-      const e = node('div', undefined, 'stat');
-      e.append(node('b', number(value)), node('span', title));
-      return e;
+    $('#stats').replaceChildren(...values.map(([label, value]) => {
+      const card = node('div', undefined, 'stat');
+      card.append(node('b', number(value)), node('span', label));
+      return card;
     }));
-    const p = s.import;
-    let progress = p.state === 'running'
-      ? `历史导入：${p.kind === 'private' ? '私聊' : '群聊'} ${number(p.processed)} / ${number(p.total)}`
-      : p.state === 'complete' ? '历史导入完成' : '历史尚未导入';
-    if (s.reconcile?.state === 'running') progress += ' · 正在补拉最近记录';
-    else if (s.reconcile?.gaps || s.reconcile?.errors) progress += ` · 最近补拉有 ${number(s.reconcile.gaps)} 个未覆盖区间、${number(s.reconcile.errors)} 个会话失败`;
-    if (s.pending_events) progress += ` · ${number(s.pending_events)} 个事件待入库`;
-    $('progress').textContent = progress;
-  } catch (e) {
-    $('connection').textContent = e.message;
+    const progress = data.import || {};
+    let text = progress.state === 'running'
+      ? `历史导入：${progress.kind === 'private' ? '私聊' : '群聊'} ${number(progress.processed)} / ${number(progress.total)}`
+      : progress.state === 'complete' ? '历史导入完成' : '历史尚未导入';
+    if (data.reconcile && data.reconcile.state === 'running') text += ' · 正在补拉最近记录';
+    else if (data.reconcile && (data.reconcile.gaps || data.reconcile.errors)) {
+      text += ` · 最近补拉有 ${number(data.reconcile.gaps)} 个未覆盖区间、${number(data.reconcile.errors)} 个会话失败`;
+    }
+    if (data.pending_events) text += ` · ${number(data.pending_events)} 个事件待入库`;
+    $('#progress').textContent = text;
+  } catch (error) {
+    connection.textContent = error.message;
+    connection.className = 'conn error';
   }
 }
 
-async function sessions() {
-  const rows = await api('/api/conversations?account_only=1');
-  $('sessions').replaceChildren(...rows.map(c => {
-    const b = node('button', c.display_name || c.peer_uin, 'session');
-    b.append(node('small', `${c.kind === 'group' ? '群聊' : '私聊'} · ${number(c.count)} 条`));
-    b.onclick = () => {
-      selected = c;
-      $('title').textContent = c.display_name || c.peer_uin;
-      load(true);
-    };
-    return b;
-  }));
-}
-
-async function load(reset = false) {
-  const mySeq = ++loadSeq;
-  if (activeAbort) activeAbort.abort();
-  const ctrl = new AbortController();
-  activeAbort = ctrl;
-  $('more').disabled = true;
-  const reqSelected = selected;
-  try {
-    if (reset) {
-      cursor = null;
-      clearBlobs();
-      $('messages').replaceChildren();
-    }
-    const params = new URLSearchParams({ q: $('query').value, limit: 60, account_only: '1' });
-    if (reqSelected) {
-      params.set('kind', reqSelected.kind);
-      params.set('peer', reqSelected.peer);
-    }
-    if (!reset && cursor) params.set('before', cursor);
-    const rows = await api('/api/messages?' + params, { signal: ctrl.signal });
-    if (mySeq !== loadSeq) return;
-    if (!rows.length && reset) $('messages').append(node('p', '没有找到记录。历史导入时可以稍后刷新。', 'empty'));
-    for (const m of rows) {
-      const item = node('article', undefined, 'msg');
-      const meta = node('div', undefined, 'meta');
-      meta.append(node('strong', m.display_sender || m.sender_uin), node('span', new Date(m.ts * 1000).toLocaleString('zh-CN')));
-      if (!reqSelected) meta.append(node('span', `${m.kind === 'group' ? '群' : '私聊'} ${m.peer_uin}`));
-      if (m.revoked) meta.append(node('span', '已撤回'));
-      item.append(meta, node('div', m.revoked ? '[已撤回]' : m.text, 'text'));
-      if (!m.revoked) {
-        const images = node('div', undefined, 'images');
-        for (const a of m.images) {
-          if (a.state === 'saved') {
-            const link = node('a');
-            link.target = '_blank';
-            link.rel = 'noopener';
-            const img = node('img');
-            img.loading = 'lazy';
-            img.alt = '已归档图片';
-            attachAuthImage(img, link, a.id);
-            link.append(img);
-            if (['preview', 'thumbnail'].includes(a.variant)) link.append(node('div', '预览图／缩略图', 'variant'));
-            images.append(link);
-          } else {
-            const labels = { pending: '等待保存图片', processing: '正在保存图片', retry: '图片保存待重试', missing: '图片缓存缺失' };
-            images.append(node('span', labels[a.state] || a.state, 'missing'));
-          }
-        }
-        item.append(images);
+/* ---------- 事件 ---------- */
+function bindEvents() {
+  $$('.tab').forEach((tab) => tab.addEventListener('click', () => go(tab.dataset.view)));
+  $('#back').addEventListener('click', () => {
+    const target = $$('.session').find((button) => button.getAttribute('aria-current') === 'true') || $('#all');
+    closeDetail(target);
+  });
+  $('#all').addEventListener('click', async () => {
+    state.selected = null;
+    $('#title').textContent = '全部会话';
+    $('#all').classList.add('chip--on');
+    $('#all').setAttribute('aria-pressed', 'true');
+    $$('.session').forEach((button) => button.removeAttribute('aria-current'));
+    await loadMessages(true);
+  });
+  $('#more').addEventListener('click', () => loadMessages(false));
+  $('#refresh-sessions').addEventListener('click', loadSessions);
+  $('#refresh-status').addEventListener('click', loadStatus);
+  $('#search-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    clearBlobs();
+    loadMessages(true, '#search-results', true);
+  });
+  [['reconcile', '/api/reconcile'], ['retry', '/api/retry-images']].forEach(([id, path]) => {
+    $('#' + id).addEventListener('click', async () => {
+      const button = $('#' + id);
+      button.disabled = true;
+      try {
+        await api(path, { method: 'POST' });
+        await loadStatus();
+      } catch (error) {
+        $('#progress').textContent = error.message;
+      } finally {
+        button.disabled = false;
       }
-      $('messages').append(item);
+    });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      loadStatus();
+      loadSessions();
     }
-    if (rows.length) cursor = rows.at(-1).ts + ':' + rows.at(-1).id;
-    $('more').hidden = rows.length < 60;
-  } catch (e) {
-    if (e.name !== 'AbortError' && mySeq === loadSeq) $('notice').textContent = e.message;
-  } finally {
-    if (mySeq === loadSeq) {
-      activeAbort = null;
-      $('more').disabled = false;
-    }
-  }
+  });
 }
 
-$('all').onclick = () => { selected = null; $('title').textContent = '全部会话'; load(true); };
-$('search').onsubmit = e => { e.preventDefault(); load(true); };
-$('more').onclick = () => load(false);
-for (const [id, path] of [['reconcile', '/api/reconcile'], ['retry', '/api/retry-images']]) {
-  $(id).onclick = async () => {
-    const b = $(id);
-    b.disabled = true;
-    try { await api(path, { method: 'POST' }); await status(); }
-    catch (e) { $('notice').textContent = e.message; }
-    finally { b.disabled = false; }
-  };
+function start() {
+  Transition.init();
+  bindSound();
+  bindEvents();
+  setView('sessions');
+  loadStatus();
+  loadSessions();
+  loadMessages(true);
+  setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 5000);
+  setInterval(() => { if (document.visibilityState === 'visible') loadSessions(); }, 30000);
 }
-status(); sessions().catch(() => {}); load(true);
-setInterval(status, 5000);
-setInterval(() => sessions().catch(() => {}), 30000);
+
+start();

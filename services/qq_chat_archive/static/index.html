@@ -1,7 +1,94 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QQ 聊天归档</title><link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" defer></script></head>
-<body><header><div><h1>QQ 聊天归档 <small>本地</small></h1><p>历史记录与实时消息，保留图片原文件</p></div><span id="connection">正在连接归档服务…</span></header>
-<section id="stats" class="stats"></section><section class="progress"><span id="progress">正在读取状态…</span><button id="reconcile">补拉最近记录</button><button id="retry">重试缺失图片</button></section>
-<main><aside><h2>最近会话</h2><button id="all" class="session">全部会话</button><div id="sessions"></div></aside>
-<section class="content"><div class="toolbar"><h2 id="title">全部会话</h2><form id="search"><input id="query" placeholder="搜索聊天文字" autocomplete="off"><button>搜索</button></form></div><p id="notice">图片已保存后可点击查看文件。历史缺失图片保留占位，等待缓存或重试。</p><div id="messages"></div><button id="more">加载更早记录</button></section></main>
-<footer>原始消息与图片仅保存在本机。本版保存与展示图片，尚未接入 OCR 或视觉模型。</footer></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#03050a">
+  <meta name="color-scheme" content="dark">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>AI 军师 · 聊天归档</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div id="mask" class="mask" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">AI</span>
+      <div class="brand-text">
+        <h1>聊天归档</h1>
+        <p id="connection" class="conn">正在连接归档服务…</p>
+      </div>
+    </div>
+    <button id="mute" class="pf-btn icon" type="button" aria-label="界面音效开关" aria-pressed="true">
+      <span id="mute-icon" aria-hidden="true">♪</span>
+    </button>
+  </header>
+
+  <nav class="tabbar" aria-label="主导航">
+    <button class="tab" type="button" data-view="sessions" aria-current="page">会话</button>
+    <button class="tab" type="button" data-view="search">搜索</button>
+    <button class="tab" type="button" data-view="status">状态</button>
+  </nav>
+
+  <main id="main">
+    <section id="view-sessions" class="view" aria-labelledby="sessions-heading">
+      <div class="split">
+        <div class="pane list-pane">
+          <div class="pane-head">
+            <h2 id="sessions-heading">会话</h2>
+            <button id="refresh-sessions" class="pf-btn ghost icon" type="button" aria-label="刷新会话列表">⟳</button>
+          </div>
+          <button id="all" class="chip chip--on" type="button" aria-pressed="true">全部会话</button>
+          <div id="sessions" class="session-list"></div>
+        </div>
+
+        <div class="pane msg-pane" id="msg-pane">
+          <div class="pane-head">
+            <button id="back" class="pf-btn ghost icon back" type="button" aria-label="返回会话列表">←</button>
+            <h2 id="title" tabindex="-1">全部会话</h2>
+            <span id="msg-count" class="muted"></span>
+          </div>
+          <p id="notice" class="muted notice">图片已保存后可点开查看；缺失图片会保留占位。</p>
+          <button id="more" class="pf-btn secondary more" type="button" hidden>加载更早记录</button>
+          <div id="messages" class="messages" role="log" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="view-search" class="view" aria-labelledby="search-heading" hidden>
+      <div class="pane">
+        <div class="pane-head"><h2 id="search-heading" tabindex="-1">搜索聊天文字</h2></div>
+        <form id="search-form" class="search-form">
+          <label class="sr-only" for="query">搜索关键词</label>
+          <input id="query" class="input" type="search" placeholder="备注 / 昵称 / 关键词" autocomplete="off">
+          <button class="pf-btn primary" type="submit">搜索</button>
+        </form>
+        <div id="search-results" class="messages" role="log" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section id="view-status" class="view" aria-labelledby="status-heading" hidden>
+      <div class="pane">
+        <div class="pane-head">
+          <h2 id="status-heading" tabindex="-1">归档状态</h2>
+          <button id="refresh-status" class="pf-btn ghost icon" type="button" aria-label="刷新状态">⟳</button>
+        </div>
+        <div id="stats" class="stats"></div>
+        <p id="progress" class="progress">正在读取状态…</p>
+        <div class="actions">
+          <button id="reconcile" class="pf-btn primary" type="button">补拉最近记录</button>
+          <button id="retry" class="pf-btn secondary" type="button">重试缺失图片</button>
+        </div>
+        <p class="muted small">原始消息与图片只保存在本机；手机通过局域网访问时请只在可信网络使用。</p>
+      </div>
+    </section>
+  </main>
+
+</body>
+</html>

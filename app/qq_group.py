@@ -18,12 +18,13 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequ
 from PySide6.QtWidgets import (
     QDateEdit, QDialog, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import PlainTextEdit, PrimaryPushButton
+from qfluentwidgets import PlainTextEdit
 
 from app.chatapps import (
     ARCHIVED_GROUP_CHAT, ARCHIVED_GROUP_SUFFIX, ARCHIVED_PRIVATE_SUFFIX,
     WECHAT_GROUP_SUFFIX, WECHAT_PRIVATE_SUFFIX,
 )
+from app import ui_theme as ui
 from app.wechat_moect import MoectReader
 from services.qq_chat_archive.scope import date_bounds
 
@@ -357,7 +358,7 @@ class QQGroupPane(QWidget):
         self.feedback = QLabel()
         self.feedback.setWordWrap(True)
         self.feedback.setTextFormat(Qt.TextFormat.PlainText)
-        self.send_button = PrimaryPushButton("发送到群")
+        self.send_button = ui.make_button("primary", "发送到群")
         self.send_button.clicked.connect(self.confirm_send)
         self.send_button.setEnabled(False)
         actions = QHBoxLayout()
@@ -376,14 +377,19 @@ class QQGroupPane(QWidget):
         for editor, label in ((self.dateFrom, "开始日期"), (self.dateTo, "结束日期")):
             editor.setDisplayFormat("yyyy-MM-dd")
             editor.setCalendarPopup(True)
+            editor.setFixedWidth(142)
             editor.setAccessibleName(label)
             editor.dateChanged.connect(self._invalidate_range)
             range_row.addWidget(QLabel(label))
             range_row.addWidget(editor)
-        self.pullButton = PrimaryPushButton("拉取所选会话")
+        range_row.addStretch(1)
+        self.pullButton = ui.make_button("primary", "拉取所选会话")
         self.pullButton.clicked.connect(self.pull_selected)
-        range_row.addWidget(self.pullButton)
         layout.addLayout(range_row)
+        pull_row = QHBoxLayout()
+        pull_row.addStretch(1)
+        pull_row.addWidget(self.pullButton)
+        layout.addLayout(pull_row)
         layout.addWidget(self.history, 1)
         layout.addWidget(self.send_box)
 
@@ -1716,7 +1722,7 @@ class QQGroupPane(QWidget):
         for message in messages[-40:]:
             when = datetime.fromtimestamp(message["ts"]).strftime("%H:%M") if message.get("ts") else ""
             who = "我" if message["mine"] else (message["sender"] or "对方")
-            color = "#2d7d46" if message["mine"] else "#304c3c"
+            color = ui.RED_SOFT if message["mine"] else ui.TEXT
             raw_body = message.get("rich_text") or message.get("text") or ""
             allowed_ids = {
                 int(img["id"])
@@ -1737,10 +1743,10 @@ class QQGroupPane(QWidget):
             blocks.append(
                 f"<div style='margin:0 0 8px 0;'>"
                 f"<span style='color:{color};font-weight:600;'>{html.escape(who)}</span> "
-                f"<span style='color:#697c70;font-size:11px;'>{when}</span><br>"
-                f"<span style='color:#22352b;'>{rendered}</span></div>"
+                f"<span style='color:{ui.MUTED};font-size:11px;'>{when}</span><br>"
+                f"<span style='color:{ui.TEXT_SOFT};'>{rendered}</span></div>"
             )
-        self.history.setHtml("".join(blocks) or "<span style='color:#697c70;'>暂无消息</span>")
+        self.history.setHtml("".join(blocks) or f"<span style='color:{ui.MUTED};'>暂无消息</span>")
         scroll.setValue(scroll.maximum() if follow else old_pos)
         dn = meta.get("display_name") or self._active_title
         plat = meta.get("platform", "qq")

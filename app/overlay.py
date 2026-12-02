@@ -7,19 +7,19 @@ from math import isfinite
 from types import SimpleNamespace
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QSizeGrip, QSizePolicy,
-    QStackedWidget, QVBoxLayout, QWidget,
+    QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
     BodyLabel, CardWidget, CheckBox, ComboBox, EditableComboBox, FluentIcon as FIF,
     HyperlinkButton, IndeterminateProgressBar, LineEdit, ListWidget, PasswordLineEdit, PlainTextEdit,
-    PrimaryPushButton, PushButton, ScrollArea, SearchLineEdit, SpinBox, SwitchButton, Theme,
-    TransparentToolButton, setCustomStyleSheet, setFont, setTheme, setThemeColor,
+    ScrollArea, SearchLineEdit, SwitchButton,
+    TransparentToolButton, setCustomStyleSheet, setFont,
 )
 
-from app import i18n, provider_state, settings
+from app import i18n, provider_state, settings, ui_theme as ui
 from app.chatapps import ARCHIVED_GROUP_CHAT, is_archived_chat, is_archived_group, is_wechat_archived
 from app.qq_group import QQGroupPane
 from app.version import VERSION
@@ -28,8 +28,8 @@ from core.questions import CHOICE_LABELS
 from app.i18n import LANGUAGES, T, bind
 
 _LOG_LINES = 300
-_MUTED = "#68776f"
-_GREEN = "#18794e"
+_MUTED = ui.MUTED
+_GREEN = ui.RED
 _RELATIONSHIPS = [
     ("恋人", "romantic partners"), ("朋友", "friends"), ("同事", "colleagues"),
     ("家人", "family"), ("自定义", None),
@@ -99,7 +99,7 @@ def _tlabel(source, *args, **kwargs):
 
 
 def _tool(icon, title, callback, parent=None):
-    button = TransparentToolButton(icon, parent)
+    button = ui.make_icon_button(icon, parent)
     button.setFixedSize(32, 32)
     bind(button, title, "setToolTip")
     bind(button, title, "setAccessibleName")
@@ -108,6 +108,8 @@ def _tool(icon, title, callback, parent=None):
 
 
 class _Surface(CardWidget):
+    """黑红 Neon 面板：暗色表面 + 细红/细灰轮廓。"""
+
     def __init__(self, parent=None, accent=False):
         self.accent = accent
         super().__init__(parent)
@@ -115,13 +117,23 @@ class _Surface(CardWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
 
     def _normalBackgroundColor(self):
-        return QColor("#edf7f0" if self.accent else "#ffffff")
+        return QColor(ui.SURFACE_ACCENT if self.accent else ui.SURFACE)
 
     def _hoverBackgroundColor(self):
         return self._normalBackgroundColor()
 
     def _pressedBackgroundColor(self):
         return self._normalBackgroundColor()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = QColor(ui.RED if self.accent else ui.LINE)
+        color.setAlpha(210 if self.accent else 170)
+        painter.setPen(QPen(color, 1))
+        radius = int(self.borderRadius)
+        painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), radius, radius)
 
 
 class _Fetched(QObject):
@@ -207,7 +219,7 @@ class _ReplyCard(_Surface):
         box.addWidget(self.text)
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        self.fillButton = bind((PrimaryPushButton if recommended else PushButton)("", self), "填入")
+        self.fillButton = bind(ui.make_button("primary" if recommended else "secondary", "", self), "填入")
         bind(self.fillButton, lambda: T("填入 {reply}").format(reply=title()), "setAccessibleName")
         self.fillButton.clicked.connect(lambda: owner._fill(index))
         bottom.addWidget(self.fillButton)
@@ -234,8 +246,8 @@ class Overlay:
         on_target_change(会话名, 人名) → 用户在群里挑了回复对象。
         on_toggle_debug(开不开) → 开关调试视图那个独立窗口。"""
         self.app = QApplication.instance() or QApplication([])
-        setTheme(Theme.LIGHT)
-        setThemeColor(_GREEN, save=False)
+        ui.apply_theme(self.app)
+        self.sound = ui.ClickSound(self.app)
         self.on_fill = on_fill
         self.on_toggle_capture = on_toggle_capture
         self.on_target_change = on_target_change
@@ -273,9 +285,6 @@ class Overlay:
         self.win.setObjectName("assistantWindow")
         self.win.setWindowTitle("ai_help_chat")
         self.win.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        self.win.setStyleSheet(
-            "QWidget#assistantWindow { background: #f5f7f6; border: 1px solid #dce3de; border-radius: 14px; }"
-        )
         self.win.setMinimumWidth(320)
         self.win.setMaximumWidth(640)
         outer = QVBoxLayout(self.win)
@@ -285,7 +294,7 @@ class Overlay:
         title = QHBoxLayout(header)
         title.setContentsMargins(18, 12, 10, 10)
         title.setSpacing(8)
-        name = _label("AI", 20, "#233c2f", True)
+        name = _label("AI", 20, ui.TEXT, True)
         name.setFixedWidth(40)
         name.setAttribute(Qt.WA_TransparentForMouseEvents)
         title.addWidget(name)
@@ -300,6 +309,11 @@ class Overlay:
         self.captureSwitch.setChecked(True)
         self.captureSwitch.checkedChanged.connect(self._capture_toggled)
         title.addWidget(self.captureSwitch)
+        self.muteButton = ui.make_icon_button(FIF.SPEAKERS, header)
+        bind(self.muteButton, "界面音效：开/关", "setToolTip")
+        bind(self.muteButton, "界面音效开关", "setAccessibleName")
+        self.muteButton.clicked.connect(self._toggle_sound)
+        title.addWidget(self.muteButton)
         self.settingsButton = _tool(FIF.SETTING, "设置", self.open_settings, header)
         title.addWidget(self.settingsButton)
         title.addWidget(_tool(FIF.REMOVE, "最小化", self.win.showMinimized, header))
@@ -325,6 +339,7 @@ class Overlay:
         outer.addWidget(self.updateBar)
         self.pages = QStackedWidget(self.win)
         outer.addWidget(self.pages, 1)
+        self.transition = ui.PixelTransition(self.win)
         self._build_home()
         self._build_settings()
         footer = QHBoxLayout()
@@ -339,6 +354,7 @@ class Overlay:
         self.win.resize(min(440, screen.width() - 32), min(820, screen.height() - 48))
         self.win.move(screen.right() - self.win.width() - 20, screen.top() + 24)
         self._relayout(self.win.width(), self.win.height())  # resizeEvent 补不到构造时这一次
+        self._sync_sound_icon()
         self.set_status("等待新消息" if settings.has_key() else "需要配置模型",
                         "idle" if settings.has_key() else "warning")
         self.win.show()
@@ -368,6 +384,25 @@ class Overlay:
             self._compact = compact
             self._apply_compact(compact)
         self.feed.setFixedHeight(max(100, min(240, int(h * 0.25))))
+        if getattr(self, "transition", None) is not None:
+            self.transition.setGeometry(self.win.rect())
+
+    def _toggle_sound(self):
+        muted = self.sound.toggle()
+        if getattr(self, "soundSwitch", None) is not None:
+            self.soundSwitch.blockSignals(True)
+            self.soundSwitch.setChecked(not muted)
+            self.soundSwitch.blockSignals(False)
+        self._sync_sound_icon()
+        self.set_status("界面音效已关闭" if muted else "界面音效已开启", kind="idle")
+
+    def _sound_switch_changed(self, on):
+        self.sound.set_muted(not bool(on))
+        self._sync_sound_icon()
+
+    def _sync_sound_icon(self):
+        self.muteButton.setIcon((FIF.MUTE if self.sound.muted else FIF.SPEAKERS).icon())
+        self.muteButton.setToolTip(T("界面音效：关" if self.sound.muted else "界面音效：开"))
 
     def _apply_compact(self, compact):
         """紧凑/常规两套间距和可见性；断点没变时不会被调用。"""
@@ -387,7 +422,7 @@ class Overlay:
     def _build_home(self):
         self.home, body = self._scroll_page()
         heading = QHBoxLayout()
-        heading.addWidget(_tlabel("回复建议", 23, "#24382d", True), 1)
+        heading.addWidget(_tlabel("回复建议", 23, ui.TEXT, True), 1)
         self.updated = _label("", 11, _MUTED)
         self.updated.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         heading.addWidget(self.updated)
@@ -415,7 +450,7 @@ class Overlay:
         search_top.setSpacing(6)
         self.searchHint = _tlabel("匹配会话（点击或回车切换 · Ctrl+回车直接分析）", 11, _MUTED)
         search_top.addWidget(self.searchHint, 1)
-        self.searchAnalyzeBtn = bind(PrimaryPushButton(""), "选定并分析")
+        self.searchAnalyzeBtn = bind(ui.make_button("primary"), "选定并分析")
         self.searchAnalyzeBtn.setFixedHeight(26)
         self.searchAnalyzeBtn.clicked.connect(lambda: self._activate_selected_search_item(analyze_now=True))
         search_top.addWidget(self.searchAnalyzeBtn)
@@ -477,16 +512,16 @@ class Overlay:
         persona_prefix = _tlabel("对象设定", 12, _MUTED)
         persona_prefix.setFixedWidth(56)
         persona_row.addWidget(persona_prefix)
-        self.personaBadge = _tlabel("日常交流（非攻略）", 12, "#304c3c")
+        self.personaBadge = _tlabel("日常交流（非攻略）", 12, ui.TEXT)
         persona_row.addWidget(self.personaBadge, 1)
-        self.autoPersonaBtn = bind(PushButton(""), "AI 概括关系")
+        self.autoPersonaBtn = bind(ui.make_button("secondary"), "AI 概括关系")
         self.autoPersonaBtn.setFixedHeight(28)
         self.autoPersonaBtn.setToolTip(
             "调取本地数据库早/中/近期最多 80 条记录与统计（受“发送前脱敏”开关保护），自动分析并保存真实关系与平时口吻"
         )
         self.autoPersonaBtn.clicked.connect(self._trigger_auto_persona)
         persona_row.addWidget(self.autoPersonaBtn)
-        self.togglePersonaBtn = bind(PushButton(""), "编辑设定")
+        self.togglePersonaBtn = bind(ui.make_button("ghost"), "编辑设定")
         self.togglePersonaBtn.setFixedHeight(28)
         self.togglePersonaBtn.clicked.connect(self._toggle_persona_card)
         persona_row.addWidget(self.togglePersonaBtn)
@@ -497,7 +532,7 @@ class Overlay:
         pbox.setContentsMargins(12, 10, 12, 10)
         pbox.setSpacing(8)
         ptop = QHBoxLayout()
-        self.personaCardTitle = _tlabel("当前会话专属设定", 13, "#24382d", True)
+        self.personaCardTitle = _tlabel("当前会话专属设定", 13, ui.TEXT, True)
         ptop.addWidget(self.personaCardTitle, 1)
         close_persona = _tool(FIF.CLOSE, "收起人设面板", lambda: self.personaCard.hide(), self.personaCard)
         close_persona.setFixedSize(24, 24)
@@ -527,11 +562,11 @@ class Overlay:
         pbox.addWidget(self.inlineToneEdit)
         pbtns = QHBoxLayout()
         pbtns.setSpacing(8)
-        self.savePersonaBtn = bind(PrimaryPushButton(""), "保存设定")
+        self.savePersonaBtn = bind(ui.make_button("primary"), "保存设定")
         self.savePersonaBtn.setFixedHeight(30)
         self.savePersonaBtn.clicked.connect(self._save_inline_persona)
         pbtns.addWidget(self.savePersonaBtn, 1)
-        self.resetPersonaBtn = bind(PushButton(""), "恢复默认")
+        self.resetPersonaBtn = bind(ui.make_button("danger"), "恢复默认")
         self.resetPersonaBtn.setFixedHeight(30)
         self.resetPersonaBtn.clicked.connect(self._reset_inline_persona)
         pbtns.addWidget(self.resetPersonaBtn)
@@ -543,10 +578,11 @@ class Overlay:
         body.addWidget(self.status)
         analyze_row = QHBoxLayout()
         analyze_row.setSpacing(8)
-        self.quickButton = bind(PrimaryPushButton(""), "立即生成建议")
+        self.quickButton = bind(ui.make_button("primary"), "立即生成建议")
         bind(self.quickButton, "直接用当前会话最新上下文极速生成 3 条候选回复", "setToolTip")
         self.quickButton.clicked.connect(lambda: self.on_quick_analyze and self.on_quick_analyze())
-        analyze_row.addWidget(self.quickButton, 1)
+        analyze_row.addStretch(1)
+        analyze_row.addWidget(self.quickButton)
         body.addLayout(analyze_row)
         self.progress = IndeterminateProgressBar()
         self.progress.setFixedHeight(3)
@@ -566,7 +602,7 @@ class Overlay:
         context_box.setContentsMargins(0, 0, 0, 0)
         context_box.setSpacing(5)
         context_box.addWidget(_tlabel("对方最近说", 11, _MUTED))
-        self.latest = _label("", 14, "#42574a")
+        self.latest = _label("", 14, ui.TEXT_SOFT)
         self.latest.setTextInteractionFlags(Qt.TextSelectableByMouse)
         context_box.addWidget(self.latest)
         self.context.hide()
@@ -583,7 +619,7 @@ class Overlay:
         self.tension.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row.addWidget(self.tension)
         insight_box.addLayout(row)
-        self.summary = _label("", 14, "#304c3c", True)
+        self.summary = _label("", 14, ui.TEXT, True)
         insight_box.addWidget(self.summary)
         self.intent = _label("", 12, _MUTED)
         insight_box.addWidget(self.intent)
@@ -598,13 +634,13 @@ class Overlay:
         symbol = _label("…", 30, _GREEN, True)
         symbol.setAlignment(Qt.AlignCenter)
         empty_box.addWidget(symbol)
-        self.emptyTitle = _tlabel("等待对方的新消息", 17, "#304c3c", True)
+        self.emptyTitle = _tlabel("等待对方的新消息", 17, ui.TEXT, True)
         self.emptyTitle.setAlignment(Qt.AlignCenter)
         empty_box.addWidget(self.emptyTitle)
         self.emptyHint = _tlabel("保持聊天窗口打开。\n收到新消息后，回复建议会出现在这里。", 13, _MUTED)
         self.emptyHint.setAlignment(Qt.AlignCenter)
         empty_box.addWidget(self.emptyHint)
-        self.setupButton = bind(PrimaryPushButton(""), "前往设置")
+        self.setupButton = bind(ui.make_button("primary"), "前往设置")
         self.setupButton.clicked.connect(self.open_settings)
         self.setupButton.setVisible(not settings.has_key())
         empty_box.addWidget(self.setupButton, 0, Qt.AlignHCenter)
@@ -619,7 +655,8 @@ class Overlay:
         self.referenceNote.hide()
         body.addWidget(self.referenceNote)
 
-        self.historyButton = bind(PushButton(FIF.HISTORY, ""), "聊天记录")
+        self.historyButton = bind(ui.make_button("ghost"), "聊天记录")
+        self.historyButton.setIcon(FIF.HISTORY.icon())
         self.historyButton.clicked.connect(self._toggle_history)
         bind(self.historyButton, "展开或收起聊天记录", "setAccessibleName")
         body.addWidget(self.historyButton)
@@ -637,14 +674,14 @@ class Overlay:
         self.settingsPage, body = self._scroll_page()
         heading = QHBoxLayout()
         heading.addWidget(_tool(FIF.RETURN, "返回回复建议", self._back_home))
-        heading.addWidget(_tlabel("设置", 23, "#24382d", True), 1)
+        heading.addWidget(_tlabel("设置", 23, ui.TEXT, True), 1)
         body.addLayout(heading)
 
         language = _Surface()
         box = QVBoxLayout(language)
         box.setContentsMargins(16, 16, 16, 18)
         box.setSpacing(12)
-        language_label = _tlabel("界面语言 / Language", 16, "#304c3c", True)
+        language_label = _tlabel("界面语言 / Language", 16, ui.TEXT, True)
         box.addWidget(language_label)
         self.languageBox = ComboBox()
         self.languageBox.setMinimumWidth(0)
@@ -664,7 +701,7 @@ class Overlay:
         box = QVBoxLayout(preference)
         box.setContentsMargins(16, 16, 16, 18)
         box.setSpacing(12)
-        box.addWidget(_tlabel("回复偏好", 16, "#304c3c", True))
+        box.addWidget(_tlabel("回复偏好", 16, ui.TEXT, True))
         relation_label = _tlabel("你们的关系", 13)
         box.addWidget(relation_label)
         self.relationshipBox = ComboBox()
@@ -691,7 +728,8 @@ class Overlay:
         box.addWidget(self._hint("候选本来就照着你最近发的消息模仿；这里可以再补一句你自己的口吻。"))
         context_label = _tlabel("参考上下文", 13)
         box.addWidget(context_label)
-        self.contextBox = SpinBox()
+        self.contextBox = QSpinBox()
+        self.contextBox.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.contextBox.setRange(3, 30)
         bind(self.contextBox, "参考的最近消息条数", "setAccessibleName")
         context_label.setBuddy(self.contextBox)
@@ -755,13 +793,24 @@ class Overlay:
             "另开一个窗口实时显示截到的画面和识别框：绿 = 我、蓝 = 对方、灰 = 过滤掉的灰字、"
             "红 = 当成图片丢掉、黄 = 小字丢掉。只在内存里画，不存图。"
         ))
+        sound_row = QHBoxLayout()
+        sound_row.addWidget(_tlabel("界面音效", 13), 1)
+        self.soundSwitch = SwitchButton()
+        bind(self.soundSwitch, "开", "setOnText")
+        bind(self.soundSwitch, "关", "setOffText")
+        bind(self.soundSwitch, "按钮轻触音效", "setAccessibleName")
+        self.soundSwitch.setChecked(not self.sound.muted)
+        self.soundSwitch.checkedChanged.connect(self._sound_switch_changed)
+        sound_row.addWidget(self.soundSwitch)
+        box.addLayout(sound_row)
+        box.addWidget(self._hint("按钮悬停和点击时的轻触声；关掉后不影响任何按钮功能。"))
         body.addWidget(preference)
 
         models = _Surface()
         box = QVBoxLayout(models)
         box.setContentsMargins(16, 16, 16, 18)
         box.setSpacing(12)
-        box.addWidget(_tlabel("模型", 16, "#304c3c", True))
+        box.addWidget(_tlabel("模型", 16, ui.TEXT, True))
         self._fetched = _Fetched()
         self._fetched.done.connect(self._models_fetched)
         self.jev = self._model_group(box, "判断 · Jev", "jev", providers.JEV_PROVIDERS)
@@ -787,15 +836,15 @@ class Overlay:
             .format(providers=" / ".join(providers.THINKING))
         ))
         body.addWidget(models)
-        self.settingsFeedback = _label("", 13, _GREEN)
+        self.settingsFeedback = _label("", 13, ui.OK)
         self.settingsFeedback.hide()
         body.addWidget(self.settingsFeedback)
         actions = QHBoxLayout()
-        back = bind(PushButton(""), "返回")
+        back = bind(ui.make_button("ghost"), "返回")
         back.clicked.connect(self._back_home)
         actions.addWidget(back)
         actions.addStretch(1)
-        self.saveButton = bind(PrimaryPushButton(""), "保存设置")
+        self.saveButton = bind(ui.make_button("primary"), "保存设置")
         self.saveButton.clicked.connect(self._save)
         actions.addWidget(self.saveButton)
         body.addLayout(actions)
@@ -815,8 +864,8 @@ class Overlay:
                                 keyTitle="判断" if kind == "jev" else "起草",
                                 fetchTicket=None, fetchSerial=0)
         heading = QHBoxLayout()
-        heading.addWidget(_tlabel(title, 14, "#304c3c", True), 1)
-        group.keyState = _label("", 12, _GREEN)
+        heading.addWidget(_tlabel(title, 14, ui.TEXT, True), 1)
+        group.keyState = _label("", 12, ui.OK)
         group.keyState.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         heading.addWidget(group.keyState)
         box.addLayout(heading)
@@ -856,7 +905,7 @@ class Overlay:
         bind(group.modelBox, lambda: f"{T(title)} · {T('模型')}", "setAccessibleName")
         model_label.setBuddy(group.modelBox)
         row.addWidget(group.modelBox, 1)
-        group.fetchButton = bind(PushButton(""), "获取模型")
+        group.fetchButton = bind(ui.make_button("secondary"), "获取模型")
         bind(group.fetchButton, lambda: f"{T(title)} · {T('获取模型')}", "setAccessibleName")
         group.fetchButton.clicked.connect(lambda: self._fetch_models(group))
         row.addWidget(group.fetchButton)
@@ -1131,21 +1180,30 @@ class Overlay:
         self.debugSwitch.blockSignals(False)
 
     def _settings_feedback(self, text, error=False):
-        color = "#b44832" if error else _GREEN
+        color = ui.ERR if error else ui.OK
         qss = f"BodyLabel {{ color: {color}; background: transparent; }}"
         setCustomStyleSheet(self.settingsFeedback, qss, qss)
         bind(self.settingsFeedback, text)
         self.settingsFeedback.show()
 
     def open_settings(self):
-        if self.pages.currentWidget() != self.settingsPage:
-            self._load_settings()
+        if self.pages.currentWidget() == self.settingsPage:
+            return
+        self.transition.play(self._enter_settings)
+
+    def _enter_settings(self):
+        self._load_settings()
         self.pages.setCurrentWidget(self.settingsPage)
         self.settingsButton.setEnabled(False)
         self.languageBox.setFocus()
         self.settingsPage.verticalScrollBar().setValue(0)
 
     def _back_home(self):
+        if self.pages.currentWidget() == self.home:
+            return
+        self.transition.play(self._enter_home)
+
+    def _enter_home(self):
         self.jev.keyEdit.clear()
         self.draft.keyEdit.clear()
         self.pages.setCurrentWidget(self.home)
@@ -1601,9 +1659,9 @@ class Overlay:
             card.set_available(False)
 
     def set_status(self, text, kind="idle"):
-        colors = {"idle": _MUTED, "busy": _GREEN, "success": _GREEN,
-                  "warning": "#93611d", "error": "#b44832"}
-        markers = {"idle": "●", "busy": "●", "success": "✓", "warning": "!", "error": "!"}
+        colors = {"idle": _MUTED, "busy": ui.RED_SOFT, "success": ui.OK,
+                  "warning": ui.WARN, "error": ui.ERR}
+        markers = {"idle": "●", "busy": "●", "success": "√", "warning": "!", "error": "!"}
         qss = f"BodyLabel {{ color: {colors.get(kind, _MUTED)}; background: transparent; }}"
         setCustomStyleSheet(self.status, qss, qss)
         bind(self.status, lambda: f"{markers.get(kind, '●')}  {text() if callable(text) else T(text)}")
@@ -1860,9 +1918,9 @@ class Overlay:
             score = (answers.get("danger_level") or {}).get("score")
             valid_score = isinstance(score, (int, float)) and isfinite(score) and 0 <= score <= 9
             bind(self.tension, lambda: f"{T('紧张度')} {score:.0f}/9" if valid_score else "")
-            color = "#996819" if valid_score and score >= 3 else _MUTED
+            color = ui.WARN if valid_score and score >= 3 else _MUTED
             if valid_score and score >= 6:
-                color = "#b44832"
+                color = ui.ERR
             qss = f"BodyLabel {{ color: {color}; background: transparent; }}"
             setCustomStyleSheet(self.tension, qss, qss)
         self.empty.setVisible(not self.cands and not is_archived_chat(self._shown))

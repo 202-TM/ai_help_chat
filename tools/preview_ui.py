@@ -222,17 +222,17 @@ def main() -> int:
             ov.set_chat(_CHAT)
             ov.show(_RESULT)
             ov.set_status("演示模式：已生成 3 条建议，点击填入仅模拟操作。", kind="success")
-    ov.set_update("9.9.9", "https://example.com/releases/latest")
-            if args.state == "loading":
-                ov.set_busy(True)
-                ov.set_status("演示模式：正在为最新消息生成建议…", kind="busy")
-            elif args.state == "error":
-                ov.set_busy(True)
-                ov.set_status("演示模式：分析失败，请检查网络和密钥，等待下一条消息后重试。", kind="error")
-            elif args.state == "settings":
-                ov.open_settings()
-            elif args.state == "paused":
-                ov.set_capture(False)
+        if args.state == "loading":
+            ov.set_busy(True)
+            ov.set_status("演示模式：正在为最新消息生成建议…", kind="busy")
+        elif args.state == "error":
+            ov.set_busy(True)
+            ov.set_status("演示模式：分析失败，请检查网络和密钥，等待下一条消息后重试。", kind="error")
+        elif args.state == "settings":
+            ov.open_settings()
+        elif args.state == "paused":
+            ov.set_capture(False)
+        ov.set_update("9.9.9", "https://example.com/releases/latest")
 
         exit_code = 0
         if target is not None:
