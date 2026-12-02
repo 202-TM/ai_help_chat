@@ -5,6 +5,7 @@ import hmac
 import json
 import logging
 import secrets
+import socket
 import sqlite3
 import threading
 import time
@@ -17,6 +18,7 @@ from aiohttp import web
 from importer import seed_contacts
 from media import Media
 from model import normalize_event
+from scope import event_in_scope, selected_scope
 from store import Store
 
 LOG = logging.getLogger('archive')
@@ -32,6 +34,44 @@ def _is_placeholder(value: str) -> bool:
         return True
     upper = s.upper()
     return upper.startswith('CHANGE_ME') or upper.startswith('YOUR_') or '<' in s or '>' in s
+
+
+def _local_ipv4() -> set[str]:
+    """本机在局域网里的 IPv4，用于 lan_access 时放行 Host 校验。"""
+    addresses: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = str(info[4][0])
+            if address and not address.startswith('127.'):
+                addresses.add(address)
+    except OSError:
+        pass
+    try:
+        # 主机名解析不一定覆盖当前上网网卡；用一个不发包的 UDP connect 取主地址。
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(('8.8.8.8', 80))
+            address = str(probe.getsockname()[0])
+            if address and not address.startswith('127.'):
+                addresses.add(address)
+        finally:
+            probe.close()
+    except OSError:
+        pass
+    return addresses
+
+
+def _host_entry(value, port: int) -> str:
+    """把配置里的 host 归一成 request.host 的 `name:port` 形式。"""
+    text = str(value or '').strip().lower()
+    if '://' in text:
+        text = text.split('://', 1)[1]
+    text = text.split('/', 1)[0]
+    if not text:
+        return ''
+    if ':' not in text:
+        text = f'{text}:{port}'
+    return text
 
 
 def validate_archive_config(config: dict):
@@ -56,11 +96,18 @@ class Archive:
         validate_archive_config(config)
         self.root = Path(root).resolve()
         self.config = config
+        config.setdefault('qqdump_dir', str(Path.home() / '.codex' / 'tools' / 'qq-dump'))
         self.db_path = self.root / 'data' / 'archive.sqlite3'
         self.store = Store(self.db_path)
         if Path(config.get('profile_db', '')).is_file():
             seed_contacts(self.store, config)
         self.contacts = self.store.mappings()
+        self.selected_only = config.get('capture_mode', 'selected') != 'all'
+        self.selection = None
+        self._selection_revisions = {}
+        if self.selected_only:
+            self.store.set_state('selected_scope', None)
+            self.store.commit()
         self.media = Media(self.root, self.db_path, config)
         self.connection = None
         self._ws_connecting = False
@@ -76,10 +123,81 @@ class Archive:
         self._read_local = threading.local()
         self._read_stores = []
         self._read_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='archive-ro')
+        self._import_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='archive-import')
+        self._import_task = None
 
     @property
     def pending(self):
         return self._conn_pending
+
+    def event_allowed(self, event):
+        return not self.selected_only or event_in_scope(event, self.selection, self.config['account'], self.contacts)
+
+    async def selection_api(self, request):
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError('Invalid selection')
+            scope = None if payload.get('clear') is True else selected_scope(payload, self.config['account'])
+            client = str(payload.get('client_id') or '')[:80]
+            revision = int(payload.get('revision', 0))
+            # Same revision is an idempotent retry: the previous response may have
+            # been lost after the service already applied it. Only strictly older
+            # revisions are stale.
+            if client and revision < self._selection_revisions.get(client, -1):
+                raise web.HTTPConflict(text='stale selection')
+        except (ValueError, TypeError, OverflowError):
+            raise web.HTTPBadRequest(text='invalid selection or date range')
+        self.selection = scope
+        if client:
+            self._selection_revisions[client] = revision
+            if len(self._selection_revisions) > 32:
+                self._selection_revisions.pop(next(iter(self._selection_revisions)))
+        self._live_sync_at.clear()
+        self.store.set_state('selected_scope', scope)
+        self.store.commit()
+        return web.json_response({'ok': True})
+
+    def _scoped_import_sync(self, kind, peer, start_ts, end_ts):
+        from importer import import_snapshot
+        return import_snapshot(self.root, self.config, kind, None, peer, start_ts, end_ts)
+
+    async def _run_scoped_import(self, key):
+        kind, peer, start_ts, end_ts = key
+        try:
+            result = await asyncio.get_running_loop().run_in_executor(
+                self._import_pool, self._scoped_import_sync, kind, peer, start_ts, end_ts)
+            state = {'ok': True, 'key': list(key), 'result': result, 'at': time.time()}
+        except Exception as exc:
+            LOG.warning('Scoped snapshot import failed: %s', type(exc).__name__)
+            state = {'ok': False, 'key': list(key), 'reason': type(exc).__name__, 'at': time.time()}
+        self.store.set_state('last_scoped_import', state)
+        self.store.commit()
+        self._import_task = None
+
+    async def import_selection_api(self, request):
+        if not self.selected_only:
+            raise web.HTTPBadRequest(text='selection mode is disabled')
+        scope = self.selection
+        if not scope:
+            raise web.HTTPForbidden(text='select a conversation and date range first')
+        profile_db = Path(self.config.get('profile_db', ''))
+        message_db = Path(self.config.get('message_db', ''))
+        if not profile_db.is_file() or not message_db.is_file():
+            return web.json_response({'ok': False, 'reason': 'snapshot_not_configured'})
+        if self._import_task is not None and not self._import_task.done():
+            return web.json_response({'ok': True, 'state': 'already_importing'})
+        key = (scope['kind'], scope['peer'], scope['start_ts'], scope['end_ts'])
+        self._import_task = asyncio.create_task(self._run_scoped_import(key))
+        return web.json_response({'ok': True, 'state': 'started'})
+
+    async def import_status_api(self, request):
+        importing = bool(self._import_task and not self._import_task.done())
+        return web.json_response({
+            'ok': True,
+            'importing': importing,
+            'last': self.store.get_state('last_scoped_import'),
+        })
 
     async def rpc(self, action, params=None):
         if action not in READ_ACTIONS:
@@ -148,7 +266,8 @@ class Archive:
                     try:
                         self.store.set_state('last_connection_seen', self.last_frame)
                         if event.get('post_type') in ('message', 'message_sent', 'notice'):
-                            self.store.journal(source, event)
+                            if self.event_allowed(event):
+                                self.store.journal(source, event)
                         else:
                             self.store.commit()
                     except sqlite3.OperationalError:
@@ -182,6 +301,12 @@ class Archive:
             try:
                 self.store.db.execute('SAVEPOINT sp_raw_row')
                 event = json.loads(row['payload'])
+                if not self.event_allowed(event):
+                    self.store.db.execute('UPDATE raw_events SET processed=1 WHERE id=?', (row['id'],))
+                    self.store.db.execute('RELEASE SAVEPOINT sp_raw_row')
+                    touched = True
+                    processed_count += 1
+                    continue
                 if event.get('notice_type') in ('group_recall', 'friend_recall'):
                     done = self.store.recall(row['source'], event, self.config['account'])
                     status = 1 if done else 2
@@ -237,10 +362,19 @@ class Archive:
     async def image_worker(self):
         while True:
             try:
+                scope_sql, scope_params = '', []
+                if self.selected_only:
+                    if not self.selection:
+                        await asyncio.sleep(1)
+                        continue
+                    scope_sql = ' AND m.kind=? AND m.peer=? AND m.ts>=? AND m.ts<?'
+                    scope_params = [self.selection['kind'], self.selection['peer'],
+                                    self.selection['start_ts'], self.selection['end_ts']]
                 row = self.store.db.execute(
                     '''SELECT a.*,m.has_live FROM attachments a INDEXED BY attachment_schedule JOIN messages m ON m.id=a.message_id
-                       WHERE a.state IN ('pending','retry') AND a.retry_at<=? ORDER BY a.priority DESC,a.id LIMIT 1''',
-                    (time.time(),),
+                       WHERE a.state IN ('pending','retry') AND a.retry_at<=?''' + scope_sql +
+                    ' ORDER BY a.priority DESC,a.id LIMIT 1',
+                    (time.time(), *scope_params),
                 ).fetchone()
                 if row is None:
                     await asyncio.sleep(1)
@@ -281,6 +415,8 @@ class Archive:
             self.backfill_task = asyncio.create_task(self.backfill())
 
     async def backfill(self):
+        if self.selected_only:
+            return
         await asyncio.sleep(2)
         try:
             groups = await self.rpc('get_group_list')
@@ -367,7 +503,8 @@ class Archive:
             try:
                 await asyncio.sleep(300)
                 for row in self.store.db.execute('SELECT * FROM raw_events WHERE processed=2 LIMIT 1000').fetchall():
-                    if self.store.recall(row['source'], json.loads(row['payload']), self.config['account']):
+                    event = json.loads(row['payload'])
+                    if self.event_allowed(event) and self.store.recall(row['source'], event, self.config['account']):
                         self.store.db.execute('UPDATE raw_events SET processed=1 WHERE id=?', (row['id'],))
                 self.store.commit()
                 with contextlib.suppress(sqlite3.Error):
@@ -414,6 +551,8 @@ class Archive:
         except ValueError:
             limit = 500
         with_latest = request.query.get('with_latest') in ('1', 'true')
+        if self.selected_only:
+            with_latest = False
         account = str(self.config['account']) if request.query.get('account_only', '1') in ('1', 'true') else None
         return web.json_response(await self.read('conversations', limit, account, with_latest))
 
@@ -454,6 +593,8 @@ class Archive:
                     event['group_id'] = peer_uin
                 elif sender == acc:
                     event['target_id'] = peer_uin
+                if not self.event_allowed(event):
+                    continue
                 rid = self.store.journal(self.source or 'snowluma', event, commit=False)
                 if rid:
                     added += 1
@@ -479,6 +620,8 @@ class Archive:
             return {'ok': False, 'reason': type(exc).__name__, 'added': 0, 'drained': False}
 
     async def sync_peer_once(self, kind, peer):
+        if self.selected_only and (not self.selection or kind != self.selection['kind'] or str(peer) != self.selection['peer']):
+            return {'ok': False, 'reason': 'conversation_not_selected', 'added': 0, 'drained': False}
         if kind not in ('group', 'private') or not peer:
             return {'ok': False, 'reason': 'invalid_peer', 'added': 0, 'drained': False}
         if self.connection is None or self.connection.closed:
@@ -512,6 +655,9 @@ class Archive:
         try:
             kind = request.query.get('kind')
             peer = request.query.get('peer')
+            scope = self.selection if self.selected_only else None
+            if self.selected_only and (not scope or kind != scope['kind'] or peer != scope['peer']):
+                raise web.HTTPForbidden(text='select a conversation and date range first')
             if request.query.get('sync_live') in ('1', 'true') and kind and peer:
                 await self.sync_peer_once(kind, peer)
             account = str(self.config['account']) if request.query.get('account_only', '1') in ('1', 'true') else None
@@ -523,6 +669,8 @@ class Archive:
                 before=request.query.get('before'),
                 limit=int(request.query.get('limit', 60)),
                 account=account,
+                after_ts=scope['start_ts'] if scope else None,
+                end_ts=scope['end_ts'] if scope else None,
             )
         except (ValueError, sqlite3.Error):
             raise web.HTTPBadRequest(text='invalid search request')
@@ -534,11 +682,14 @@ class Archive:
         except ValueError:
             raise web.HTTPNotFound()
         row = self.store.db.execute(
-            """SELECT a.relative_path FROM attachments a JOIN messages m ON m.id=a.message_id
+            """SELECT a.relative_path,m.kind,m.peer,m.ts FROM attachments a JOIN messages m ON m.id=a.message_id
                WHERE a.id=? AND a.state='saved' AND m.revoked=0 AND m.account=?""",
             (aid, str(self.config['account'])),
         ).fetchone()
         if not row or not row[0]:
+            raise web.HTTPNotFound()
+        if self.selected_only and (not self.selection or row[1] != self.selection['kind'] or row[2] != self.selection['peer']
+                                   or not self.selection['start_ts'] <= row[3] < self.selection['end_ts']):
             raise web.HTTPNotFound()
         path = (self.root / row[0]).resolve()
         base = self.root / 'data' / 'images'
@@ -547,7 +698,19 @@ class Archive:
         return web.FileResponse(path, headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600'})
 
     async def retry_images(self, request):
-        self.store.db.execute("UPDATE attachments SET state='pending',attempts=0,retry_at=0 WHERE state IN ('missing','retry')")
+        if self.selected_only:
+            scope = self.selection
+            if not scope:
+                raise web.HTTPForbidden(text='select a conversation and date range first')
+            self.store.db.execute(
+                """UPDATE attachments SET state='pending',attempts=0,retry_at=0
+                   WHERE state IN ('missing','retry') AND message_id IN (
+                       SELECT id FROM messages WHERE kind=? AND peer=? AND ts>=? AND ts<?
+                   )""",
+                (scope['kind'], scope['peer'], scope['start_ts'], scope['end_ts']),
+            )
+        else:
+            self.store.db.execute("UPDATE attachments SET state='pending',attempts=0,retry_at=0 WHERE state IN ('missing','retry')")
         self.store.commit()
         return web.json_response({'ok': True})
 
@@ -575,6 +738,9 @@ class Archive:
     async def cleanup(self, app):
         if self.backfill_task:
             self.backfill_task.cancel()
+        if self._import_task:
+            self._import_task.cancel()
+            await asyncio.gather(self._import_task, return_exceptions=True)
         for t in self.tasks:
             t.cancel()
         await asyncio.gather(*self.tasks, *([self.backfill_task] if self.backfill_task else []), return_exceptions=True)
@@ -582,6 +748,7 @@ class Archive:
             await self.connection.close()
         await self.http.close()
         self._read_pool.shutdown(wait=True)
+        self._import_pool.shutdown(wait=False)
         for s in self._read_stores:
             with contextlib.suppress(Exception):
                 s.close()
@@ -593,7 +760,17 @@ ARCHIVE_KEY = web.AppKey('archive', Archive)
 
 def make_app(root, config):
     archive = Archive(root, config)
-    allowed_hosts = {f'127.0.0.1:{config["port"]}', f'localhost:{config["port"]}'}
+    port = config['port']
+    allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+    allowed_hosts |= {
+        entry for entry in (_host_entry(host, port) for host in (config.get('allowed_hosts') or [])) if entry
+    }
+    if config.get('lan_access'):
+        # 手机访问时 Host 是电脑的局域网 IP；只在显式开启后放行。
+        allowed_hosts |= {f'{ip}:{port}' for ip in _local_ipv4()}
+        hostname = socket.gethostname().strip().lower()
+        if hostname:
+            allowed_hosts.add(f'{hostname}:{port}')
     allowed_origins = {'http://' + host for host in allowed_hosts}
 
     @web.middleware
@@ -625,6 +802,9 @@ def make_app(root, config):
     app.router.add_get('/api/status', archive.status)
     app.router.add_get('/api/conversations', archive.conversations_api)
     app.router.add_get('/api/messages', archive.messages_api)
+    app.router.add_post('/api/selection', archive.selection_api)
+    app.router.add_post('/api/import-selection', archive.import_selection_api)
+    app.router.add_get('/api/import-status', archive.import_status_api)
     app.router.add_post('/api/sync-peer', archive.sync_peer_api)
     app.router.add_get('/images/{id}', archive.image_api)
     app.router.add_post('/api/retry-images', archive.retry_images)

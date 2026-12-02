@@ -983,6 +983,7 @@ class MoectReader:
         *,
         include_hidden: bool = True,
         include_snapshot_tables: bool = False,
+        include_summaries: bool = True,
     ) -> list[dict]:
         with self._lock:
             if not self.configured:
@@ -995,6 +996,7 @@ class MoectReader:
                 and prev_key[2] == limit
                 and prev_key[3] == include_hidden
                 and prev_key[4] == include_snapshot_tables
+                and prev_key[5] == include_summaries
             ) else None
 
             out = []
@@ -1009,8 +1011,9 @@ class MoectReader:
                             if u and stitle and stitle.strip():
                                 fallback_titles[u] = stitle.strip()
                     where_sql = "WHERE last_timestamp>0" if include_hidden else "WHERE is_hidden=0 AND last_timestamp>0"
+                    summary_column = "summary" if include_summaries else "''"
                     rows = db.execute(
-                        f"""SELECT username, unread_count, summary, last_timestamp,
+                        f"""SELECT username, unread_count, {summary_column}, last_timestamp,
                                    last_msg_locald_id, last_msg_sender, last_sender_display_name
                             FROM SessionTable
                             {where_sql}
@@ -1018,7 +1021,8 @@ class MoectReader:
                         (max(limit * 2, 100),),
                     ).fetchall()
             except (OSError, sqlite3.Error):
-                return []
+                rows = []
+                sess_stamp = None
 
             seen_peers: set[str] = set()
             for uname, unread, summary, ts, last_lid, last_sender, last_disp in rows:
@@ -1076,8 +1080,9 @@ class MoectReader:
                     if len(out) >= limit:
                         break
 
-            cache_key = (sess_stamp, self._contacts_stamp, limit, include_hidden, include_snapshot_tables)
-            self._sessions_cache = (cache_key, [dict(item) for item in out])
+            cache_key = (sess_stamp, self._contacts_stamp, limit, include_hidden, include_snapshot_tables, include_summaries)
+            if sess_stamp is not None:
+                self._sessions_cache = (cache_key, [dict(item) for item in out])
             return out
 
     def _message_shard_keys(self) -> list[str]:
@@ -1155,7 +1160,7 @@ class MoectReader:
         self._shard_meta[shard_key] = (stamp, tables, id_map, owner_ids)
         return tables, id_map, owner_ids
 
-    def read_messages(self, username: str, limit: int = 45, *, raise_on_error: bool = False) -> list[dict]:
+    def read_messages(self, username: str, limit: int = 45, *, raise_on_error: bool = False, after_ts=None, end_ts=None) -> list[dict]:
         with self._lock:
             if not self.configured or not username:
                 return []
@@ -1178,12 +1183,20 @@ class MoectReader:
                         if table_name not in tables:
                             continue
                         db.text_factory = bytes
+                        conditions, arguments = [], []
+                        if after_ts is not None:
+                            conditions.append('create_time>=?')
+                            arguments.append(int(after_ts))
+                        if end_ts is not None:
+                            conditions.append('create_time<?')
+                            arguments.append(int(end_ts))
+                        where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
                         rows = db.execute(
                             f"""SELECT local_id, local_type, sort_seq, real_sender_id, create_time,
                                        status, WCDB_CT_message_content, message_content
-                                FROM "{table_name}"
+                                FROM "{table_name}"{where}
                                 ORDER BY sort_seq DESC LIMIT ?""",
-                            (limit,),
+                            [*arguments, limit],
                         ).fetchall()
                         valid_senders = set(id_map.values())
                         for lid, ltype, sseq, rsid, ctime, status, ct_flag, mc_raw in rows:
@@ -1250,7 +1263,7 @@ class MoectReader:
         with self._open_db(shard_key) as pair:
             yield pair
 
-    def build_relationship_dossier(self, username: str, *, title: str = "", meta: dict | None = None) -> dict:
+    def build_relationship_dossier(self, username: str, *, title: str = "", meta: dict | None = None, after_ts=None, end_ts=None) -> dict:
         from datetime import datetime as _dt
 
         with self._lock:
@@ -1329,8 +1342,17 @@ class MoectReader:
                         if table_name not in tables:
                             continue
                         db.text_factory = bytes
+                        range_sql = " WHERE create_time>0"
+                        range_params = []
+                        if after_ts is not None:
+                            range_sql += " AND create_time>=?"
+                            range_params.append(int(after_ts))
+                        if end_ts is not None:
+                            range_sql += " AND create_time<?"
+                            range_params.append(int(end_ts))
                         stat_row = db.execute(
-                            f'SELECT count(*), min(create_time), max(create_time) FROM "{table_name}" WHERE create_time > 0'
+                            f'SELECT count(*), min(create_time), max(create_time) FROM "{table_name}"' + range_sql,
+                            range_params,
                         ).fetchone()
                         shard_cnt = int(stat_row[0] or 0) if stat_row else 0
                         if shard_cnt <= 0:
@@ -1344,22 +1366,22 @@ class MoectReader:
                         if owner_ids:
                             marks = ",".join("?" for _ in owner_ids)
                             my_cnt = db.execute(
-                                f'SELECT count(*) FROM "{table_name}" WHERE real_sender_id IN ({marks})',
-                                tuple(owner_ids),
+                                f'SELECT count(*) FROM "{table_name}"' + range_sql + f' AND real_sender_id IN ({marks})',
+                                [*range_params, *owner_ids],
                             ).fetchone()[0]
                         else:
-                            my_cnt = db.execute(f'SELECT count(*) FROM "{table_name}" WHERE status=2').fetchone()[0]
+                            my_cnt = db.execute(f'SELECT count(*) FROM "{table_name}"' + range_sql + ' AND status=2', range_params).fetchone()[0]
                         my_msgs += int(my_cnt or 0)
 
                         cols = "local_id, local_type, sort_seq, real_sender_id, create_time, status, WCDB_CT_message_content, message_content"
-                        recent_r = db.execute(f'SELECT {cols} FROM "{table_name}" ORDER BY sort_seq DESC LIMIT 55').fetchall()
-                        early_r = db.execute(f'SELECT {cols} FROM "{table_name}" ORDER BY sort_seq ASC LIMIT 25').fetchall()
+                        recent_r = db.execute(f'SELECT {cols} FROM "{table_name}"' + range_sql + ' ORDER BY sort_seq DESC LIMIT 55', range_params).fetchall()
+                        early_r = db.execute(f'SELECT {cols} FROM "{table_name}"' + range_sql + ' ORDER BY sort_seq ASC LIMIT 25', range_params).fetchall()
                         mid_r = []
                         if shard_cnt > 90:
                             mid_off = shard_cnt // 2
                             mid_r = db.execute(
-                                f'SELECT {cols} FROM "{table_name}" ORDER BY sort_seq ASC LIMIT 25 OFFSET ?',
-                                (mid_off,),
+                                f'SELECT {cols} FROM "{table_name}"' + range_sql + ' ORDER BY sort_seq ASC LIMIT 25 OFFSET ?',
+                                [*range_params, mid_off],
                             ).fetchall()
                         raw_pool.extend(decode_rows(early_r + mid_r + recent_r, id_map, owner_ids))
                 except (OSError, sqlite3.Error):

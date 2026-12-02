@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 _ARCHIVE_DIR = str(Path(__file__).resolve().parent)
 if _ARCHIVE_DIR not in sys.path:
@@ -20,7 +21,7 @@ except ModuleNotFoundError as exc:
 
 from PIL import Image
 
-from group_bridge import make_bridge
+from group_bridge import GroupBridge, make_bridge
 from media import Media
 from model import normalize_event
 from server import make_app
@@ -184,7 +185,7 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         (self.root/'static').mkdir();(self.root/'static'/'index.html').write_text('<html>Archive</html>')
-        config={'account':ACCOUNT,'port':6296,'source_token':'test-source','ui_token':'test-ui','media_roots':[str(self.root/'cache')],
+        config={'account':ACCOUNT,'port':6296,'capture_mode':'all','source_token':'test-source','ui_token':'test-ui','media_roots':[str(self.root/'cache')],
             'profile_db':str(self.root/'absent.db'),'backfill_conversations':0,
             'jev_group':{'id':'30003','name':'示例群聊','token':'test-group','source_token':'test-bridge-source','port':6296}}
         self.app=make_app(self.root,config)
@@ -206,6 +207,60 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status, 302)
             self.assertEqual(r.headers.get('Location'), '/#token=test-ui')
             self.assertIsNone(r.headers.get('Set-Cookie'))
+
+    async def test_static_assets_are_public(self):
+        async with self.client.get(self.url+'/static/index.html') as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual(await r.text(), '<html>Archive</html>')
+        async with self.client.get(self.url+'/static/missing.js') as r:
+            self.assertEqual(r.status, 404)
+
+    async def test_configured_and_lan_hosts_are_opt_in(self):
+        baseline={'account':ACCOUNT,'port':6296,'capture_mode':'all','source_token':'test-source',
+            'ui_token':'test-ui','media_roots':[str(self.root/'cache')],
+            'profile_db':str(self.root/'absent.db'),'backfill_conversations':0,
+            'jev_group':{'id':'30003','name':'示例群聊','token':'test-group',
+                'source_token':'test-bridge-source','port':6296}}
+
+        async def request_hosts(config, cases):
+            app=make_app(self.root, config)
+            runner=web.AppRunner(app)
+            await runner.setup()
+            site=web.TCPSite(runner,'127.0.0.1',0)
+            await site.start()
+            port=site._server.sockets[0].getsockname()[1]
+            try:
+                async with aiohttp.ClientSession() as client:
+                    statuses=[]
+                    for host, path in cases:
+                        async with client.get(f'http://127.0.0.1:{port}{path}',
+                            headers={'Host':host,'Authorization':'Bearer test-ui'}) as response:
+                            statuses.append(response.status)
+                    return statuses
+            finally:
+                await runner.cleanup()
+
+        # 显式允许列表：可带 scheme / 不带端口，统一归一为 host:port。
+        statuses=await request_hosts(dict(baseline, allowed_hosts=['http://192.168.1.50:6296']), [
+            ('192.168.1.50:6296', '/'),
+            ('192.168.1.50:6296', '/api/status'),
+            ('evil.example:6296', '/'),
+            ('evil.example:6296', '/static/index.html'),
+        ])
+        self.assertEqual(statuses, [200, 200, 403, 403])
+
+        statuses=await request_hosts(dict(baseline, allowed_hosts=['192.168.1.50']), [
+            ('192.168.1.50:6296', '/'),
+        ])
+        self.assertEqual(statuses, [200])
+
+        # lan_access 只放行本机实际局域网地址，仍需 token 访问 API。
+        with patch('server._local_ipv4', return_value={'10.0.0.5'}):
+            statuses=await request_hosts(dict(baseline, lan_access=True), [
+                ('10.0.0.5:6296', '/'),
+                ('10.0.0.6:6296', '/'),
+            ])
+        self.assertEqual(statuses, [200, 403])
 
     async def test_invalid_or_placeholder_config_is_rejected(self):
         from server import validate_archive_config
@@ -370,6 +425,352 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(matched[0]['display_name'], '示例备注')
         self.assertEqual(matched[0]['remark'], '示例备注')
         self.assertEqual(matched[0]['nickname'], '示例昵称')
+
+
+class ScopeTests(unittest.TestCase):
+    def test_date_bounds_include_the_whole_end_day(self):
+        from datetime import datetime, timedelta, timezone
+        from scope import date_bounds
+        start, end = date_bounds('2026-01-01', '2026-01-02')
+        cn = timezone(timedelta(hours=8))
+        self.assertEqual(start, int(datetime(2026, 1, 1, tzinfo=cn).timestamp()))
+        self.assertEqual(end, int(datetime(2026, 1, 3, tzinfo=cn).timestamp()))
+
+    def test_date_bounds_reject_reversed_range(self):
+        from scope import date_bounds
+        with self.assertRaises(ValueError):
+            date_bounds('2026-01-02', '2026-01-01')
+
+    def test_event_scope_rejects_other_people_and_dates(self):
+        from scope import event_in_scope
+        scope = {'account': ACCOUNT, 'kind': 'private', 'peer': '20002',
+                 'peer_uin': '20002', 'start_ts': 1700000000, 'end_ts': 1700086400}
+        self.assertTrue(event_in_scope(event(), scope, ACCOUNT))
+        self.assertFalse(event_in_scope(event(time=1699999999), scope, ACCOUNT))
+        self.assertFalse(event_in_scope(event(time=1700086400), scope, ACCOUNT))
+        self.assertFalse(event_in_scope(event(user_id=20003, sender={'user_id': 20003}), scope, ACCOUNT))
+        self.assertFalse(event_in_scope(event(message_type='group', group_id=30003), scope, ACCOUNT))
+        self.assertFalse(event_in_scope(event(), None, ACCOUNT))
+        recall = {'post_type': 'notice', 'notice_type': 'friend_recall',
+                  'self_id': 10001, 'user_id': 20002, 'time': 1700200000,
+                  'message_id': '1'}
+        self.assertFalse(event_in_scope(recall, scope, ACCOUNT))
+        self.assertTrue(event_in_scope({**recall, 'time': 1700000000}, scope, ACCOUNT))
+
+
+class SelectedServerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / 'static').mkdir()
+        (self.root / 'static' / 'index.html').write_text('<html>Archive</html>')
+        config = {'account': ACCOUNT, 'port': 6296, 'capture_mode': 'selected',
+                  'source_token': 'test-source', 'ui_token': 'test-ui',
+                  'media_roots': [str(self.root / 'cache')],
+                  'profile_db': str(self.root / 'absent.db'), 'backfill_conversations': 20}
+        self.app = make_app(self.root, config)
+        self.archive = self.app['archive']
+        self.runner = web.AppRunner(self.app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, '127.0.0.1', 0)
+        await site.start()
+        self.url = 'http://127.0.0.1:' + str(site._server.sockets[0].getsockname()[1])
+        self.client = aiohttp.ClientSession(headers={'Host': '127.0.0.1:6296'})
+        self.headers = {'Authorization': 'Bearer test-ui'}
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        await self.runner.cleanup()
+        self.tmp.cleanup()
+
+    async def select(self, kind='private', peer='20002', date_from='2023-11-15',
+                     date_to='2023-11-15', **extra):
+        payload = {'kind': kind, 'peer': peer, 'peer_uin': extra.pop('peer_uin', peer),
+                   'date_from': date_from, 'date_to': date_to, **extra}
+        async with self.client.post(self.url + '/api/selection', json=payload,
+                                    headers=self.headers) as response:
+            return response.status
+
+    async def test_messages_require_an_explicit_selection(self):
+        async with self.client.get(self.url + '/api/messages?kind=private&peer=20002',
+                                   headers=self.headers) as response:
+            self.assertEqual(response.status, 403)
+        self.assertEqual(await self.select(), 200)
+        async with self.client.get(self.url + '/api/messages?kind=private&peer=20002',
+                                   headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+
+    async def test_same_revision_retry_is_idempotent(self):
+        payload = {
+            'client_id': 'retry-client', 'revision': 7,
+            'kind': 'private', 'peer': '20002', 'peer_uin': '20002',
+            'date_from': '2023-11-15', 'date_to': '2023-11-15',
+        }
+        for expected in (200, 200):
+            async with self.client.post(self.url + '/api/selection', json=payload,
+                                        headers=self.headers) as response:
+                self.assertEqual(response.status, expected)
+        async with self.client.post(self.url + '/api/selection',
+                                    json={**payload, 'revision': 6},
+                                    headers=self.headers) as response:
+            self.assertEqual(response.status, 409)
+
+    async def test_messages_are_limited_to_selected_peer_and_dates(self):
+        for timestamp, peer, text in (
+            (1700000000, 20002, 'in range'),
+            (1700200000, 20002, 'after range'),
+            (1700000000, 20003, 'other peer'),
+        ):
+            packet = event(str(timestamp) + str(peer), time=timestamp, user_id=peer,
+                           sender={'user_id': peer},
+                           message=[{'type': 'text', 'data': {'text': text}}])
+            self.archive.store.upsert(normalize_event(packet, 'snowluma', ACCOUNT, {}))
+        group = event('g1', message_type='group', group_id=30003,
+                      message=[{'type': 'text', 'data': {'text': 'other group'}}])
+        self.archive.store.upsert(normalize_event(group, 'snowluma', ACCOUNT, {}))
+        self.archive.store.commit()
+
+        self.assertEqual(await self.select(), 200)
+        async with self.client.get(self.url + '/api/messages?kind=private&peer=20002',
+                                   headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+            rows = await response.json()
+        self.assertEqual([row['text'] for row in rows], ['in range'])
+
+        async with self.client.get(self.url + '/api/messages?kind=private&peer=20003',
+                                   headers=self.headers) as response:
+            self.assertEqual(response.status, 403)
+        async with self.client.get(self.url + '/api/messages?kind=group&peer=30003',
+                                   headers=self.headers) as response:
+            self.assertEqual(response.status, 403)
+
+    async def test_live_events_outside_selection_are_dropped(self):
+        self.assertEqual(await self.select(), 200)
+        ws_url = self.url + '/onebot/snowluma'
+        headers = {'Authorization': 'Bearer test-source', 'X-Self-ID': ACCOUNT}
+        async with self.client.ws_connect(ws_url, headers=headers) as socket:
+            await socket.send_json(event('a', time=1700000000, user_id=20003,
+                                         sender={'user_id': 20003},
+                                         message=[{'type': 'text', 'data': {'text': 'other'}}]))
+            await socket.send_json(event('b', time=1700200000,
+                                         message=[{'type': 'text', 'data': {'text': 'late'}}]))
+            await socket.send_json(event('c', time=1700000000,
+                                         message=[{'type': 'text', 'data': {'text': 'kept'}}]))
+            for _ in range(60):
+                count = self.archive.store.db.execute(
+                    'SELECT count(*) FROM messages').fetchone()[0]
+                if count:
+                    break
+                await asyncio.sleep(.05)
+        rows = self.archive.store.messages()
+        self.assertEqual([row['text'] for row in rows], ['kept'])
+        payloads = [row[0] for row in self.archive.store.db.execute(
+            'SELECT payload FROM raw_events').fetchall()]
+        self.assertEqual(len(payloads), 1)
+        self.assertNotIn('other', payloads[0])
+        self.assertNotIn('late', payloads[0])
+
+    async def test_images_are_limited_to_selected_peer_and_dates(self):
+        fixture = self.root / 'data' / 'images' / 'fixture.png'
+        fixture.parent.mkdir(parents=True, exist_ok=True)
+        Image.new('RGB', (2, 3), 'green').save(fixture)
+        attachment_ids = []
+        for timestamp, peer in ((1700000000, 20002), (1700200000, 20002),
+                                (1700000000, 20003)):
+            packet = event(str(timestamp) + str(peer), time=timestamp, user_id=peer,
+                           sender={'user_id': peer},
+                           message=[{'type': 'image', 'data': {}}])
+            message_id = self.archive.store.upsert(
+                normalize_event(packet, 'snowluma', ACCOUNT, {}))
+            self.archive.store.db.execute(
+                "UPDATE attachments SET state='saved',relative_path=? WHERE message_id=?",
+                ('data/images/fixture.png', message_id))
+            attachment_ids.append(self.archive.store.db.execute(
+                'SELECT id FROM attachments WHERE message_id=?',
+                (message_id,)).fetchone()[0])
+        self.archive.store.commit()
+
+        self.assertEqual(await self.select(), 200)
+        for attachment_id, expected in zip(attachment_ids, (200, 404, 404)):
+            async with self.client.get(self.url + '/images/' + str(attachment_id),
+                                       headers=self.headers) as response:
+                self.assertEqual(response.status, expected)
+    async def test_retry_images_is_limited_to_selection(self):
+        attachment_ids = []
+        for timestamp, peer in ((1700000000, 20002), (1700200000, 20002),
+                                (1700000000, 20003)):
+            packet = event(str(timestamp) + str(peer), time=timestamp, user_id=peer,
+                           sender={'user_id': peer},
+                           message=[{'type': 'image', 'data': {}}])
+            message_id = self.archive.store.upsert(
+                normalize_event(packet, 'snowluma', ACCOUNT, {}))
+            self.archive.store.db.execute(
+                "UPDATE attachments SET state='missing' WHERE message_id=?", (message_id,))
+            attachment_ids.append(self.archive.store.db.execute(
+                'SELECT id FROM attachments WHERE message_id=?',
+                (message_id,)).fetchone()[0])
+        self.archive.store.commit()
+
+        async with self.client.post(self.url + '/api/retry-images',
+                                    headers=self.headers) as response:
+            self.assertEqual(response.status, 403)
+        self.assertEqual(await self.select(), 200)
+        async with self.client.post(self.url + '/api/retry-images',
+                                    headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+        states = [self.archive.store.db.execute(
+            'SELECT state FROM attachments WHERE id=?', (aid,)).fetchone()[0]
+            for aid in attachment_ids]
+        self.assertEqual(states, ['pending', 'missing', 'missing'])
+
+    async def test_image_worker_never_fetches_outside_selection(self):
+        cache = self.root / 'cache'
+        cache.mkdir()
+        fixture = cache / 'fixture.png'
+        Image.new('RGB', (2, 3), 'green').save(fixture)
+        attachment_ids = []
+        for timestamp, peer in ((1700000000, 20002), (1700200000, 20002),
+                                (1700000000, 20003)):
+            packet = event(str(timestamp) + str(peer), time=timestamp, user_id=peer,
+                           sender={'user_id': peer},
+                           message=[{'type': 'image', 'data': {'file': str(fixture)}}])
+            message_id = self.archive.store.upsert(
+                normalize_event(packet, 'snowluma', ACCOUNT, {}))
+            attachment_ids.append(self.archive.store.db.execute(
+                'SELECT id FROM attachments WHERE message_id=?',
+                (message_id,)).fetchone()[0])
+        self.archive.store.commit()
+        self.assertEqual(await self.select(), 200)
+
+        worker = asyncio.create_task(self.archive.image_worker())
+        try:
+            for _ in range(100):
+                state = self.archive.store.db.execute(
+                    'SELECT state FROM attachments WHERE id=?',
+                    (attachment_ids[0],)).fetchone()[0]
+                if state == 'saved':
+                    break
+                await asyncio.sleep(.02)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        states = [self.archive.store.db.execute(
+            'SELECT state FROM attachments WHERE id=?', (aid,)).fetchone()[0]
+            for aid in attachment_ids]
+        self.assertEqual(states, ['saved', 'pending', 'pending'])
+
+    async def test_stale_selection_revision_is_rejected(self):
+        self.assertEqual(await self.select(revision=2, client_id='client'), 200)
+        # The response can be lost after the service applied the same revision.
+        # Retrying it must be idempotent, not permanently rejected.
+        self.assertEqual(await self.select(revision=2, client_id='client'), 200)
+        self.assertEqual(await self.select(revision=1, client_id='client'), 409)
+        self.assertEqual(await self.select(revision=3, client_id='client'), 200)
+        async with self.client.post(self.url + '/api/selection',
+                                    json={'clear': True, 'revision': 4,
+                                          'client_id': 'client'},
+                                    headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+
+    async def test_sync_peer_cannot_capture_an_unselected_conversation(self):
+        self.assertEqual(await self.select(), 200)
+        async with self.client.post(self.url + '/api/sync-peer',
+                                    json={'kind': 'private', 'peer': '20003'},
+                                    headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+            body = await response.json()
+        self.assertFalse(body['ok'])
+        self.assertEqual(body['reason'], 'conversation_not_selected')
+
+    async def test_scoped_import_is_not_started_without_a_snapshot(self):
+        self.assertEqual(await self.select(), 200)
+        async with self.client.post(self.url + '/api/import-selection',
+                                    headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+            body = await response.json()
+        self.assertFalse(body['ok'])
+        self.assertEqual(body['reason'], 'snapshot_not_configured')
+
+    async def test_scoped_import_uses_the_selected_peer_and_dates(self):
+        from unittest.mock import patch
+        from scope import date_bounds
+        profile = self.root / 'profile.db'
+        message = self.root / 'message.db'
+        profile.write_bytes(b'snapshot')
+        message.write_bytes(b'snapshot')
+        self.archive.config['profile_db'] = str(profile)
+        self.archive.config['message_db'] = str(message)
+        calls = []
+
+        def fake_import(root, config, table, limit, peer, after_ts, end_ts):
+            calls.append((table, limit, peer, after_ts, end_ts))
+            return {'state': 'complete', 'processed_this_run': 0}
+
+        with patch('importer.import_snapshot', fake_import):
+            self.assertEqual(await self.select(), 200)
+            async with self.client.post(self.url + '/api/import-selection',
+                                        headers=self.headers) as response:
+                self.assertEqual(response.status, 200)
+                body = await response.json()
+            self.assertEqual(body, {'ok': True, 'state': 'started'})
+            for _ in range(100):
+                if self.archive.store.get_state('last_scoped_import'):
+                    break
+                await asyncio.sleep(.02)
+        self.assertEqual(calls, [('private', None, '20002',
+                                  *date_bounds('2023-11-15', '2023-11-15'))])
+        state = self.archive.store.get_state('last_scoped_import')
+        self.assertTrue(state['ok'])
+        self.assertEqual(state['key'], ['private', '20002',
+                                        *date_bounds('2023-11-15', '2023-11-15')])
+        async with self.client.get(self.url + '/api/import-status',
+                                   headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+            status = await response.json()
+        self.assertFalse(status['importing'])
+        self.assertTrue(status['last']['ok'])
+
+    async def test_selected_mode_never_runs_a_full_backfill(self):
+        await self.archive.backfill()
+        self.assertIsNone(self.archive.store.get_state('reconcile'))
+
+
+class GroupBridgeSelectionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / 'data').mkdir()
+        store = Store(self.root / 'data' / 'archive.sqlite3')
+        self.attachment_ids = []
+        for timestamp in (1700000000, 1700200000):
+            packet = event(str(timestamp), message_type='group', group_id=30003,
+                           time=timestamp, message=[{'type': 'image', 'data': {}}])
+            message_id = store.upsert(normalize_event(packet, 'snowluma', ACCOUNT, {}))
+            store.db.execute(
+                "UPDATE attachments SET state='saved',relative_path=? WHERE message_id=?",
+                ('data/images/fixture.png', message_id))
+            self.attachment_ids.append(store.db.execute(
+                'SELECT id FROM attachments WHERE message_id=?', (message_id,)).fetchone()[0])
+        store.set_state('selected_scope', {
+            'account': ACCOUNT, 'kind': 'group', 'peer': '30003', 'peer_uin': '30003',
+            'start_ts': 1700000000, 'end_ts': 1700086400,
+        })
+        store.commit()
+        store.close()
+        self.bridge = GroupBridge(self.root, {
+            'account': ACCOUNT, 'capture_mode': 'selected', 'ui_token': 'test-ui',
+            'jev_group': {'id': '30003', 'name': '示例群聊', 'port': 6297,
+                          'token': 'test-group', 'source_token': 'test-bridge-source'},
+        })
+
+    def tearDown(self):
+        for store in self.bridge._read_stores:
+            store.close()
+        self.tmp.cleanup()
+
+    def test_group_bridge_image_respects_selected_date_range(self):
+        self.assertIsNotNone(self.bridge.image_path(self.attachment_ids[0]))
+        self.assertIsNone(self.bridge.image_path(self.attachment_ids[1]))
 
 
 if __name__=='__main__':unittest.main()

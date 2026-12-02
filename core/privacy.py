@@ -143,8 +143,10 @@ def redact_dossier(dossier: dict) -> dict:
 
     sample_rows = dossier.get("sample_rows")
     redacted_samples: list[str] = []
+    name_map: dict[str, str] = {}
     if isinstance(sample_rows, list) and sample_rows:
-        cleaned_rows, _ = redact_messages(sample_rows, known_names=extra_names)
+        cleaned_rows, _ = redact_messages(sample_rows, known_names=extra_names,
+                                          name_map_out=name_map)
         for row in cleaned_rows:
             who = row[0]
             txt = row[1]
@@ -158,18 +160,23 @@ def redact_dossier(dossier: dict) -> dict:
     else:
         raw_samples = list(dossier.get("samples") or [])
         pseudo_rows = [("her", str(s), None) for s in raw_samples]
-        cleaned_rows, _ = redact_messages(pseudo_rows, known_names=extra_names)
+        cleaned_rows, _ = redact_messages(pseudo_rows, known_names=extra_names,
+                                          name_map_out=name_map)
         redacted_samples = [r[1] for r in cleaned_rows]
 
-    return {
+    result = {
         **dossier,
         "title": "[已脱敏群聊]" if is_group else "[已脱敏私聊]",
         "display_name": "[已脱敏群聊]" if is_group else "[已脱敏联系人]",
         "remark": "",
         "nickname": "",
-        "stats_note": redact_text(str(dossier.get("stats_note") or "")),
+        "stats_note": redact_text(str(dossier.get("stats_note") or ""), name_map=name_map),
         "samples": redacted_samples,
     }
+    # These fields hold raw identifiers/snippets used only to build redacted_samples.
+    result.pop("sample_rows", None)
+    result.pop("known_names", None)
+    return result
 
 
 if __name__ == "__main__":

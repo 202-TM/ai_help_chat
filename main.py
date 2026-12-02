@@ -199,6 +199,10 @@ def start_analyze(title, msgs, *, silent=False):
     if not title or not msgs:
         return
     archived = chatapps.is_archived_chat(title)
+    if archived:
+        selection = ov.qqGroup.selection_token()
+        if not selection or selection[0] != title:
+            return
     chat = chat_of(title)
     if chat["busy"] if archived else state["busy"]:
         return
@@ -322,7 +326,7 @@ def on_persona_changed(title):
             ov.invalidate_replies()
 
 
-def _persona_bg(title, pkey, start_rev, dossier_snapshot, cfg):
+def _persona_bg(title, pkey, start_rev, dossier_snapshot, cfg, selection=None):
     try:
         if dossier_snapshot is None:
             dossier = ov.qqGroup.build_relationship_dossier(title)
@@ -337,14 +341,18 @@ def _persona_bg(title, pkey, start_rev, dossier_snapshot, cfg):
             base_url=cfg["base_url"] or None,
             redact_sensitive=cfg["redact_sensitive"],
         )
-        extras.put(("persona", summary, title, pkey, start_rev))
+        extras.put(("persona", summary, title, pkey, start_rev, selection))
     except Exception as exc:
-        extras.put(("persona_error", str(exc)[:180], title, pkey, start_rev))
+        extras.put(("persona_error", str(exc)[:180], title, pkey, start_rev, selection))
 
 
 def auto_summarize_persona(title=None):
     title = title or ov.current_chat() or state["chat"]
     if not title or title in summarizing_persona:
+        return
+    selection = ov.qqGroup.selection_token() if chatapps.is_archived_chat(title) else None
+    if chatapps.is_archived_chat(title) and (not selection or selection[0] != title):
+        ov.set_status("请先选择联系人/群、日期范围并拉取记录", "warning")
         return
     pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
     cfg = settings.analysis_snapshot(title, profile_key=pkey)
@@ -380,7 +388,7 @@ def auto_summarize_persona(title=None):
     summarizing_persona.add(title)
     ov.set_persona_summarizing(True)
     ov.set_status(f"正在从本地数据库抽样「{title}」的历史记录并概括双方关系…", "busy")
-    _LLM_POOL.submit(_persona_bg, title, pkey, start_rev, dossier_snapshot, cfg)
+    _LLM_POOL.submit(_persona_bg, title, pkey, start_rev, dossier_snapshot, cfg, selection)
 
 
 def on_target_change(title, name):
@@ -567,8 +575,13 @@ def tick():
             latest, url = update_result.get()
             ov.set_update(latest, url)
         while not extras.empty():
-            kind, payload, title, pkey, start_rev = extras.get()
+            kind, payload, title, pkey, start_rev, selection = extras.get()
             summarizing_persona.discard(title)
+            if selection is not None and selection != ov.qqGroup.selection_token():
+                if title == ov.current_chat():
+                    ov.set_persona_summarizing(False)
+                    ov.set_status("会话或日期范围已变更，已忽略上一次关系概括", "idle")
+                continue
             if kind == "persona":
                 rel_to_save = payload["relation"] if payload.get("relation_valid") else None
                 saved = settings.save_profile(

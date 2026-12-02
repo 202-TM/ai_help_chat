@@ -11,10 +11,13 @@ hiddenimports = [
     # 父进程这边 engine 也是运行时才走到，一并钉死，别指望静态分析都能扫出来
     "app.worker", "app.capture", "app.ocr", "app.fill", "app.overlay", "app.settings",
     "app.version", "app.update", "app.debugwin", "app.qq_group", "app.wechat_moect",
+    "app.ui_theme",
+    "services.qq_chat_archive.scope",
     "core.engine", "core.draft", "core.fast_strategy", "core.jev_client", "core.questions",
     "core.providers", "core.llm", "core.privacy",
 ]
 datas, binaries = [], []
+datas += [("app/assets", "app/assets")]  # 按钮轻触声与下拉箭头
 for pkg in (
     "rapidocr_onnxruntime",  # .onnx 模型 + config.yaml 是包数据，不收就是启动即炸
     "onnxruntime",           # capi 下面那堆 DLL

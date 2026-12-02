@@ -18,29 +18,28 @@ from app import settings
 
 _STATES = ("ready", "waiting", "loading", "error", "setup", "settings", "paused", "debug")
 
-# 调试视图预览用的真微信截图（只读进内存，不改不存）；没有就退一张空画面
-_FRAME = Path("/private/tmp/claude-501/-Users-lpitiless-Documents-project-wechatjev"
-              "/26954c2b-b4b9-432e-bad7-0d0b803e4309/images/9.png")
-_AREA = (433, 152, 1298, 767)  # 那张图里的消息区，头部从 y=40 起
+# 调试视图预览可选用本地的 work/debug-frame.png（只读进内存，不改不存）；没有就退一张空画面
+_FRAME = Path(__file__).resolve().parents[1] / "work" / "debug-frame.png"
+_AREA = (433, 152, 1298, 767)  # 可选截图里的消息区，头部从 y=40 起
 # 消息区裁剪坐标的框：前面这些是真跑一遍 OCR 得到的，灰字/小字那两个是手摆的，凑齐六种颜色
 _BOXES = [
-    (83, 99, 156, 122, "name", "Asterlion"),
-    (26, 131, 70, 146, "image", "借仲夏夜之梦"),
-    (99, 136, 143, 162, "her", "难绷"),
-    (83, 194, 156, 218, "name", "Asterlion"),
-    (101, 233, 315, 256, "her", "怎么识别到仲夏夜之梦的（"),
+    (83, 99, 156, 122, "name", "示例联系人"),
+    (26, 131, 70, 146, "image", "示例头像"),
+    (99, 136, 143, 162, "her", "你好"),
+    (83, 194, 156, 218, "name", "示例联系人"),
+    (101, 233, 315, 256, "her", "这个能识别吗（"),
     (612, 30, 700, 44, "gray", "链接卡片的灰字"),
     (612, 50, 690, 62, "tiny", "表情包里的小字"),
-    (633, 298, 760, 328, "me", "好像识别头像了"),
-    (685, 368, 762, 399, "me", "笑死我了"),
-    (85, 432, 157, 454, "name", "Asterlion"),
-    (27, 464, 70, 478, "image", "借仲夏夜之梦"),
-    (99, 467, 159, 493, "her", "还真是"),
-    (98, 563, 160, 592, "her", "哈哈哈"),
+    (633, 298, 760, 328, "me", "好像识别到了"),
+    (685, 368, 762, 399, "me", "收到啦"),
+    (85, 432, 157, 454, "name", "示例联系人"),
+    (27, 464, 70, 478, "image", "示例头像"),
+    (99, 467, 159, 493, "her", "是的"),
+    (98, 563, 160, 592, "her", "哈哈"),
 ]
-_LINES = [("her", "Asterlion", "难绷"), ("her", "Asterlion", "怎么识别到仲夏夜之梦的（"),
-          ("me", None, "好像识别头像了"), ("me", None, "笑死我了"),
-          ("her", "Asterlion", "还真是"), ("her", "Asterlion", "哈哈哈")]
+_LINES = [("her", "示例联系人", "你好"), ("her", "示例联系人", "这个能识别吗（"),
+          ("me", None, "好像识别到了"), ("me", None, "收到啦"),
+          ("her", "示例联系人", "是的"), ("her", "示例联系人", "哈哈")]
 
 
 def _debug_packet():
@@ -57,21 +56,21 @@ def _debug_packet():
     w, h = img.width(), img.height()
     rgb = b"".join(bytes(img.constScanLine(y))[:w * 3] for y in range(h))
     return {"w": w, "h": h, "rgb": rgb, "scale": 1, "area": _AREA, "pane_top": 40,
-            "title": "白金搬砖小分队", "boxes": _BOXES, "lines": _LINES,
+            "title": "周末活动群", "boxes": _BOXES, "lines": _LINES,
             "ocr_ms": 261, "ts": time.time()}
 
-_CHAT = "白金搬砖小分队"  # 演示里「微信当前开着的」会话：用群聊，回复对象那一行才看得见
+_CHAT = "周末活动群"  # 演示里「微信当前开着的」会话：用群聊，回复对象那一行才看得见
 # (会话, 谁, 内容, 群里的发言人, 时间)：两个会话，下拉框里都能看到
 _MESSAGES = (
-    ("白金搬砖小分队", "her", "周末有人去爬山吗", "阿杰", "09:12"),
-    ("白金搬砖小分队", "me", "我有空，几点集合？", "", "09:15"),
-    ("白金搬砖小分队", "her", "我也去，带上我一个", "陈与小金", "09:15"),
-    ("白金搬砖小分队", "her", "八点地铁口见，记得带水", "阿杰", "09:16"),
+    ("周末活动群", "her", "周末有人去散步吗", "小周", "09:12"),
+    ("周末活动群", "me", "我有空，几点集合？", "", "09:15"),
+    ("周末活动群", "her", "我也去，带上我一个", "小李", "09:15"),
+    ("周末活动群", "her", "八点地铁口见，记得带水", "小周", "09:16"),
     (_CHAT, "me", "有空呀，还是上次那家？", "", "18:43"),
     (_CHAT, "her", "好呀！六点见怎么样？我好久没吃了 😋", "", "18:43"),
 )
-_GROUP = "白金搬砖小分队"
-_SENDERS = ("阿杰", "陈与小金")  # 最近说话的排最前，跟 main.py 那边一个口径
+_GROUP = "周末活动群"
+_SENDERS = ("小周", "小李")  # 最近说话的排最前，跟 main.py 那边一个口径
 
 _RESULT = {
     "candidates": [
@@ -97,7 +96,7 @@ _RESULT = {
         },
     },
     "usage": {},
-    "reply_to": "阿杰",  # 跟 _SENDERS[0] 一致，让「回复给 …」那行在演示里看得见
+    "reply_to": "小周",  # 跟 _SENDERS[0] 一致，让「回复给 …」那行在演示里看得见
 }
 
 
@@ -223,17 +222,17 @@ def main() -> int:
             ov.set_chat(_CHAT)
             ov.show(_RESULT)
             ov.set_status("演示模式：已生成 3 条建议，点击填入仅模拟操作。", kind="success")
-            ov.set_update("9.9.9", "https://github.com/202-TM/ai_help_chat/releases/latest")
-            if args.state == "loading":
-                ov.set_busy(True)
-                ov.set_status("演示模式：正在为最新消息生成建议…", kind="busy")
-            elif args.state == "error":
-                ov.set_busy(True)
-                ov.set_status("演示模式：分析失败，请检查网络和密钥，等待下一条消息后重试。", kind="error")
-            elif args.state == "settings":
-                ov.open_settings()
-            elif args.state == "paused":
-                ov.set_capture(False)
+        if args.state == "loading":
+            ov.set_busy(True)
+            ov.set_status("演示模式：正在为最新消息生成建议…", kind="busy")
+        elif args.state == "error":
+            ov.set_busy(True)
+            ov.set_status("演示模式：分析失败，请检查网络和密钥，等待下一条消息后重试。", kind="error")
+        elif args.state == "settings":
+            ov.open_settings()
+        elif args.state == "paused":
+            ov.set_capture(False)
+        ov.set_update("9.9.9", "https://example.com/releases/latest")
 
         exit_code = 0
         if target is not None:

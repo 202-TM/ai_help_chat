@@ -1,57 +1,81 @@
 """Resumable QQ Dump snapshot import. Keeps original message protobuf bytes."""
+from contextlib import closing
 import json
 import sqlite3
-import sys
 import time
 from pathlib import Path
 
 from model import nt_segments, plain_text, signature, signed_id
+from qqdump_adapter import inspect_snapshot, load_decoder, readonly_database
 from store import Store
 
 
 def seed_contacts(store, config):
-    root=Path(config['qqdump_dir'])
-    sys.path[:0]=[str(root),str(root/'legacy-cli'/'cli')]
-    from api import load_owner
+    metadata = inspect_snapshot(config['profile_db'], config['message_db'], config['account'])
     profile=Path(config['profile_db']).resolve()
-    with sqlite3.connect(profile.as_uri()+'?mode=ro',uri=True) as db:
+    with closing(readonly_database(profile)) as db:
         for uid,uin,nickname,remark in db.execute('SELECT "1000","1002","20002","20009" FROM profile_info_v6'):
             if uid:
                 store.db.execute('INSERT INTO contacts VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET uin=excluded.uin,nickname=excluded.nickname,remark=excluded.remark',
                     (str(uid),str(uin) if uin else None,nickname or '',remark or ''))
-    owner=load_owner(str(profile))
-    if owner:
-        config['owner_uid']=owner.uid
+    config['owner_uid'] = metadata['owner_uid']
     store.set_state('owner_uid',config.get('owner_uid',config['account']))
     store.commit()
 
 
-def import_snapshot(root,config,table_filter=None,limit=None):
+def import_snapshot(root,config,table_filter=None,limit=None,peer_filter=None,after_ts=None,end_ts=None):
+    if limit is not None and limit < 1:
+        raise ValueError('Import limit must be positive')
+    if peer_filter is not None and (table_filter not in ('private', 'group') or not str(peer_filter).strip()):
+        raise ValueError('A selected conversation requires both table and peer')
+    if after_ts is not None and end_ts is not None and int(after_ts) >= int(end_ts):
+        raise ValueError('Invalid conversation date range')
+    metadata = inspect_snapshot(config['profile_db'], config['message_db'], config['account'])
+    decode_classic_message = load_decoder(config['qqdump_dir'])
     path=Path(config['message_db']).resolve()
     store=Store(Path(root)/'data'/'archive.sqlite3')
+    db = None
     try:
         seed_contacts(store,config)
         uin_by_uid = {row['uid']: row['uin'] for row in store.db.execute(
             'SELECT uid,uin FROM contacts WHERE uin IS NOT NULL')}
-        from legacy_protobuf import decode_classic_message
         fingerprint=f'{path}:{path.stat().st_size}:{path.stat().st_mtime_ns}'
         account=config['account']
+        selected_peers = [str(peer_filter).strip()] if peer_filter is not None else []
+        if selected_peers and table_filter == 'private':
+            selected_peers.extend(row['uid'] for row in store.db.execute(
+                'SELECT uid FROM contacts WHERE uin=?', (selected_peers[0],)))
+        selected_peers = list(dict.fromkeys(selected_peers))
         db=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)
         db.row_factory=sqlite3.Row
         processed=0;errors=0;started=time.time()
         for kind,table in [('private','c2c_msg_table'),('group','group_msg_table')]:
+            if kind not in metadata['tables']:continue
             if table_filter and table_filter!=kind:continue
-            state_key='import_cursor:'+kind
+            state_key='import_cursor:'+str(config['account'])+':'+kind
+            if peer_filter is not None:
+                state_key += ':peer:' + str(peer_filter).strip()
+            state_key += ':dates:' + str(after_ts) + ':' + str(end_ts)
             state=store.get_state(state_key,{})
             if state.get('fingerprint')==fingerprint and state.get('complete') and limit is None:continue
             last=state.get('rowid') if state.get('fingerprint')==fingerprint else None
-            total=db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+            conditions = ['"40021" IN (' + ','.join('?' for _ in selected_peers) + ')'] if selected_peers else []
+            parameters = list(selected_peers)
+            if after_ts is not None:
+                conditions.append('"40050">=?')
+                parameters.append(int(after_ts))
+            if end_ts is not None:
+                conditions.append('"40050"<?')
+                parameters.append(int(end_ts))
+            where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
+            total=db.execute(f'SELECT count(*) FROM {table}' + where, parameters).fetchone()[0]
             done=state.get('count',0) if last is not None else 0
             while True:
                 if last is None:
-                    rows=db.execute(f'SELECT rowid AS archive_rowid,* FROM {table} ORDER BY rowid LIMIT 1000').fetchall()
+                    rows=db.execute(f'SELECT rowid AS archive_rowid,* FROM {table}' + where + ' ORDER BY rowid LIMIT 1000', parameters).fetchall()
                 else:
-                    rows=db.execute(f'SELECT rowid AS archive_rowid,* FROM {table} WHERE rowid>? ORDER BY rowid LIMIT 1000',(last,)).fetchall()
+                    conjunction = ' AND ' if where else ' WHERE '
+                    rows=db.execute(f'SELECT rowid AS archive_rowid,* FROM {table}' + where + conjunction + 'rowid>? ORDER BY rowid LIMIT 1000', [*parameters, last]).fetchall()
                 if not rows:break
                 for r in rows:
                     raw=r['40800']
@@ -89,7 +113,10 @@ def import_snapshot(root,config,table_filter=None,limit=None):
     except BaseException:
         store.db.rollback()
         raise
-    finally:store.close()
+    finally:
+        if db is not None:
+            db.close()
+        store.close()
 
 
 def reconcile_snapshot(root, config):
@@ -113,7 +140,7 @@ def reconcile_snapshot(root, config):
                 (live['account'], live['kind'], live['peer'], live['ts'], live['text'])).fetchall()
             matches = []
             for entry in history:
-                raw = source.execute(f'SELECT "{column}" FROM {table} WHERE rowid=?', (int(entry['native_id']),)).fetchone()
+                raw = source.execute(f'SELECT "{column}" FROM {table} WHERE "40001"=?', (int(entry['native_id']),)).fetchone()
                 if raw and str(raw[0]) == live['seq']:
                     matches.append(entry)
             if len(matches) != 1:

@@ -511,7 +511,7 @@ class Store:
             m['known_names'] = known_names
         return rows
 
-    def messages(self, kind=None, peer=None, query='', before=None, limit=60, account=None):
+    def messages(self, kind=None, peer=None, query='', before=None, limit=60, account=None, after_ts=None, end_ts=None):
         with self._snapshot():
             limit = min(max(limit, 1), 200)
             params = []
@@ -525,6 +525,12 @@ class Store:
             if peer:
                 where.append('m.peer=?')
                 params.append(peer)
+            if after_ts is not None:
+                where.append('m.ts>=?')
+                params.append(int(after_ts))
+            if end_ts is not None:
+                where.append('m.ts<?')
+                params.append(int(end_ts))
             if before:
                 ts, mid = map(int, before.split(':'))
                 where.append('(m.ts,m.id)<(?,?)')

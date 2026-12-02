@@ -53,6 +53,7 @@ class GroupBridge:
         self.root = Path(root).resolve()
         self.db_path = self.root / "data" / "archive.sqlite3"
         self.account = str(config["account"])
+        self.selected_only = config.get('capture_mode', 'selected') != 'all'
         self.group = config["jev_group"]
         self.group_id = str(self.group["id"])
         self.socket = None
@@ -128,7 +129,13 @@ class GroupBridge:
         return socket
 
     def read_messages(self):
-        return self._ro_store().messages(kind="group", peer=self.group_id, account=self.account, limit=60)
+        store = self._ro_store()
+        scope = store.get_state('selected_scope') if self.selected_only else None
+        if self.selected_only and (not scope or scope['kind'] != 'group' or scope['peer'] != self.group_id):
+            return []
+        return store.messages(kind="group", peer=self.group_id, account=self.account, limit=60,
+                              after_ts=scope['start_ts'] if scope else None,
+                              end_ts=scope['end_ts'] if scope else None)
 
     async def messages(self, request):
         loop = asyncio.get_running_loop()
@@ -158,11 +165,17 @@ class GroupBridge:
         })
 
     def image_path(self, image_id):
-        return self._ro_store().db.execute(
-            """SELECT a.relative_path FROM attachments a JOIN messages m ON m.id=a.message_id
-            WHERE a.id=? AND a.state='saved' AND m.kind='group' AND m.peer=? AND m.account=? AND m.revoked=0""",
-            (image_id, self.group_id, self.account),
-        ).fetchone()
+        store = self._ro_store()
+        scope = store.get_state('selected_scope') if self.selected_only else None
+        if self.selected_only and (not scope or scope['kind'] != 'group' or scope['peer'] != self.group_id):
+            return None
+        sql = """SELECT a.relative_path FROM attachments a JOIN messages m ON m.id=a.message_id
+            WHERE a.id=? AND a.state='saved' AND m.kind='group' AND m.peer=? AND m.account=? AND m.revoked=0"""
+        params = [image_id, self.group_id, self.account]
+        if scope:
+            sql += ' AND m.ts>=? AND m.ts<?'
+            params.extend([scope['start_ts'], scope['end_ts']])
+        return store.db.execute(sql, params).fetchone()
 
     async def image(self, request):
         loop = asyncio.get_running_loop()
