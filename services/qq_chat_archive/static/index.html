@@ -25,6 +25,9 @@
         <p id="connection" class="conn">正在连接归档服务…</p>
       </div>
     </div>
+    <button id="guide-open" class="pf-btn icon" type="button" aria-label="打开操作指引" title="操作指引">
+      <span aria-hidden="true">?</span>
+    </button>
     <button id="mute" class="pf-btn icon" type="button" aria-label="界面音效开关" aria-pressed="true">
       <span id="mute-icon" aria-hidden="true">♪</span>
     </button>
@@ -89,6 +92,101 @@
       </div>
     </section>
   </main>
+
+  <dialog id="guide" class="guide" aria-labelledby="guide-title">
+    <div class="guide-head">
+      <div>
+        <p class="guide-kicker">AI HELP CHAT · 手机归档</p>
+        <h2 id="guide-title" tabindex="-1">操作指引</h2>
+      </div>
+      <button id="guide-close" class="pf-btn icon" type="button" aria-label="关闭操作指引">×</button>
+    </div>
+
+    <div class="guide-meter" aria-hidden="true">
+      <span id="guide-count">1 / 5</span>
+      <span class="guide-track"><i id="guide-fill"></i></span>
+    </div>
+
+    <div id="guide-body" class="guide-body">
+      <section class="guide-step" data-step="0">
+        <p class="guide-kicker">先知道边界</p>
+        <h3>手机端负责看，生成在电脑端</h3>
+        <p>这里用于浏览、搜索和查看已归档的微信 / QQ 聊天。DeepSeek Key、人格和回复生成都在 PC 应用里完成。</p>
+        <div class="guide-flow">
+          <span>电脑端配置 Key</span>
+          <span>选择会话与日期</span>
+          <span>电脑端生成候选</span>
+          <span>手机端浏览归档</span>
+        </div>
+        <p class="guide-note">手机页面不会自动读取其他会话，也不会把聊天内容发给模型。</p>
+      </section>
+
+      <section class="guide-step" data-step="1" hidden>
+        <p class="guide-kicker">第 1 步 · 只在 PC 端配置</p>
+        <h3>填 DeepSeek API Key</h3>
+        <ol class="guide-list">
+          <li>打开 DeepSeek 控制台，创建以 <code>sk-</code> 开头的 API Key。</li>
+          <li>回到 PC 应用，点右上角齿轮进入「设置 → 模型 → 起草 · 语言模型」。</li>
+          <li>来源选 DeepSeek，粘贴 Key 后保存。</li>
+          <li>JEV 可以留空，程序会自动复用起草模型做判断。</li>
+        </ol>
+        <a class="pf-btn secondary guide-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">打开 DeepSeek API Keys</a>
+        <p class="guide-note">Key 只写入电脑的用户环境变量，不写进 config.json，也不会通过手机页面传输。</p>
+      </section>
+
+      <section class="guide-step" data-step="2" hidden>
+        <p class="guide-kicker">第 2 步 · 严格范围</p>
+        <h3>只拉取选中的联系人或群</h3>
+        <ol class="guide-list">
+          <li>在 PC 首页搜索备注、昵称、拼音、QQ 号或群名。</li>
+          <li>选中一个联系人或群，设置起止日期。</li>
+          <li>点「拉取所选会话」后才读取该范围内的记录。</li>
+          <li>切换会话或日期会清空上一位会话的缓存。</li>
+        </ol>
+        <p class="guide-note">日期按北京时间自然日计算，结束日期包含当天；开始日期不能晚于结束日期。</p>
+      </section>
+
+      <section class="guide-step" data-step="3" hidden>
+        <p class="guide-kicker">第 3 步 · 每会话独立</p>
+        <h3>为会话选择人格</h3>
+        <p>人格只改变「怎么说」，不改变事实、安全边界、候选数量和输出结构。每个会话独立保存。</p>
+        <div class="persona-grid">
+          <article class="persona-card"><b>自然本音</b><span>沿用你平时的用词和句长，不刻意扮演。</span></article>
+          <article class="persona-card"><b>温和共情</b><span>先接住情绪，再给回应，不说教。</span></article>
+          <article class="persona-card"><b>幽默吐槽</b><span>轻松接梗，轻微调侃，点到为止。</span></article>
+          <article class="persona-card"><b>专业简洁</b><span>结论先行，少寒暄，信息密度高。</span></article>
+          <article class="persona-card"><b>严谨分析</b><span>区分事实、推测和条件，避免绝对化。</span></article>
+          <article class="persona-card"><b>耐心导师</b><span>放慢节奏，解释原因，给下一步。</span></article>
+          <article class="persona-card"><b>恋爱暧昧</b><span>仅用于明确恋爱或暧昧关系，真诚不越界。</span></article>
+          <article class="persona-card"><b>正式得体</b><span>适合长辈、老师、上级和正式工作场景。</span></article>
+        </div>
+        <p class="guide-note">在 PC 首页点「编辑设定」，选择人格并填写关系、背景和口吻后保存。</p>
+      </section>
+
+      <section class="guide-step" data-step="4" hidden>
+        <p class="guide-kicker">第 4 步 · 生成与浏览</p>
+        <h3>电脑生成，手机查看</h3>
+        <ol class="guide-list">
+          <li>电脑端点「立即生成建议」，得到 3 条候选。</li>
+          <li>选一条「填入」输入框，自己检查后再发送。</li>
+          <li>手机端只用于浏览、搜索和查看图片，不会自动生成回复。</li>
+          <li>以后点顶部问号，可随时重新打开本指引。</li>
+        </ol>
+        <div class="guide-callout">
+          <b>手机访问方式</b>
+          <span>在归档服务 config.json 设置 lan_access=true，重启服务后让手机与电脑连同一 Wi-Fi，打开 http://电脑局域网IP:6296/?token=页面令牌。只在可信网络开启。</span>
+        </div>
+        <p class="guide-note">首次访问只自动显示本指引一次；它保存在浏览器本地，不包含任何聊天内容或密钥。</p>
+      </section>
+    </div>
+
+    <div class="guide-actions">
+      <button id="guide-skip" class="pf-btn ghost" type="button">跳过</button>
+      <span class="guide-spacer"></span>
+      <button id="guide-prev" class="pf-btn secondary" type="button" hidden>上一步</button>
+      <button id="guide-next" class="pf-btn primary" type="button">下一步</button>
+    </div>
+  </dialog>
 
 </body>
 </html>

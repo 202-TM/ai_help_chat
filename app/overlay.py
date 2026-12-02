@@ -23,7 +23,7 @@ from app import i18n, provider_state, settings, ui_theme as ui
 from app.chatapps import ARCHIVED_GROUP_CHAT, is_archived_chat, is_archived_group, is_wechat_archived
 from app.qq_group import QQGroupPane
 from app.version import VERSION
-from core import jev_client, llm, providers
+from core import jev_client, llm, personas, providers
 from core.questions import CHOICE_LABELS
 from app.i18n import LANGUAGES, T, bind
 
@@ -266,6 +266,7 @@ class Overlay:
         self.on_auto_persona = on_auto_persona
         self.on_persona_changed = on_persona_changed
         self.result_of = result_of
+        self._onboarding_dialog = None
         self._ocr_history_open = False
         self.cands = []
         self.cards = []
@@ -314,6 +315,8 @@ class Overlay:
         bind(self.muteButton, "界面音效开关", "setAccessibleName")
         self.muteButton.clicked.connect(self._toggle_sound)
         title.addWidget(self.muteButton)
+        self.guideButton = _tool(FIF.HELP, "操作指引", self.open_onboarding, header)
+        title.addWidget(self.guideButton)
         self.settingsButton = _tool(FIF.SETTING, "设置", self.open_settings, header)
         title.addWidget(self.settingsButton)
         title.addWidget(_tool(FIF.REMOVE, "最小化", self.win.showMinimized, header))
@@ -541,6 +544,21 @@ class Overlay:
         self.personaStatsLabel = _label("", 11, _MUTED)
         self.personaStatsLabel.hide()
         pbox.addWidget(self.personaStatsLabel)
+
+        persona_pick = QHBoxLayout()
+        persona_pick.setSpacing(8)
+        persona_lbl = _tlabel("对话人格", 12, _MUTED)
+        persona_lbl.setFixedWidth(56)
+        persona_pick.addWidget(persona_lbl)
+        self.inlinePersonaBox = ComboBox()
+        self.inlinePersonaBox.setMinimumWidth(0)
+        self.inlinePersonaBox.addItems([p.label for p in personas.PERSONAS])
+        self.inlinePersonaBox.currentIndexChanged.connect(self._persona_choice_changed)
+        persona_pick.addWidget(self.inlinePersonaBox, 1)
+        pbox.addLayout(persona_pick)
+        self.inlinePersonaHint = _label("", 11, _MUTED)
+        pbox.addWidget(self.inlinePersonaHint)
+
         rel_row = QHBoxLayout()
         rel_row.setSpacing(8)
         rel_lbl = _tlabel("双方关系", 12, _MUTED)
@@ -695,6 +713,21 @@ class Overlay:
         self.languageOverrideHint = _tlabel("本次选择立即生效；下次启动仍优先使用 AI_HELP_CHAT_LANG 指定的语言。", 12, _MUTED)
         box.addWidget(self.languageOverrideHint)
         body.addWidget(language)
+
+        guide = _Surface()
+        guide_box = QVBoxLayout(guide)
+        guide_box.setContentsMargins(16, 16, 16, 18)
+        guide_box.setSpacing(10)
+        guide_box.addWidget(_tlabel("操作指引", 16, ui.TEXT, True))
+        guide_box.addWidget(_label(
+            "首次启动会自动显示一次，覆盖 API Key、会话与日期、人格和生成流程。"
+            "以后需要复习时可以从这里重新打开。",
+            12, _MUTED,
+        ))
+        guide_button = bind(ui.make_button("secondary"), "重新查看操作指南")
+        guide_button.clicked.connect(self.open_onboarding)
+        guide_box.addWidget(guide_button, 0, Qt.AlignLeft)
+        body.addWidget(guide)
 
         body.addWidget(_tlabel("调整关系背景，配置起草模型（判断可复用起草 API）。", 13, _MUTED))
         preference = _Surface()
@@ -1191,6 +1224,34 @@ class Overlay:
             return
         self.transition.play(self._enter_settings)
 
+    def open_onboarding(self):
+        from app.onboarding import OnboardingDialog
+
+        if self._onboarding_dialog is not None and self._onboarding_dialog.isVisible():
+            self._onboarding_dialog.raise_()
+            self._onboarding_dialog.activateWindow()
+            return
+        dialog = OnboardingDialog(
+            self.win,
+            on_open_settings=self.open_settings,
+            has_key=settings.has_key(),
+        )
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+        dialog.finished.connect(lambda _code: setattr(self, "_onboarding_dialog", None))
+        self._onboarding_dialog = dialog
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
+    def maybe_show_onboarding(self) -> bool:
+        """首次启动自动打开一次，返回是否打开了指引。"""
+        from app.onboarding import is_seen
+
+        if is_seen():
+            return False
+        self.open_onboarding()
+        return True
+
     def _enter_settings(self):
         self._load_settings()
         self.pages.setCurrentWidget(self.settingsPage)
@@ -1456,16 +1517,24 @@ class Overlay:
         if not has_chat:
             bind(self.personaBadge, "请先选择或搜索一个会话")
             self.personaBadge.setToolTip("")
+            self.inlinePersonaBox.setEnabled(False)
+            self.inlinePersonaHint.setText("选择会话后可设置该会话专属人格")
             self.personaCard.hide()
             return
+        self.inlinePersonaBox.setEnabled(True)
         pkey = self.profile_key_of(title)
         prof = settings.profile_of(title, profile_key=pkey)
         rel = str(prof.get("relation") or "").strip()
         bg = str(prof.get("background") or "").strip()
         tone = str(prof.get("my_tone") or "").strip()
         stats = str(prof.get("stats_note") or "").strip()
+        persona = personas.get(prof.get("persona"))
 
         self.personaCardTitle.setText(f"{T('当前会话专属设定')} · {title[:22]}")
+        self.inlinePersonaBox.blockSignals(True)
+        self.inlinePersonaBox.setCurrentIndex(personas.PERSONAS.index(persona))
+        self.inlinePersonaBox.blockSignals(False)
+        self._persona_choice_changed(personas.PERSONAS.index(persona))
         rel_idx = settings.RELATION_TYPES.index(rel) if rel in settings.RELATION_TYPES else (
             len(settings.RELATION_TYPES) - 1 if rel else 0
         )
@@ -1480,13 +1549,18 @@ class Overlay:
         if (rel and rel != "默认日常（普通朋友/熟人）") or bg or tone:
             head = rel or ("日常群聊" if is_archived_group(title) else "自定义设定")
             snip = bg or tone
-            badge = f"{head} · {snip[:18] + '…' if len(snip) > 18 else snip}" if snip else head
+            detail = f"{head} · {snip[:18] + '…' if len(snip) > 18 else snip}" if snip else head
+            badge = f"{persona.label} · {detail}"
             self.personaBadge.setText(badge)
         else:
             default_key = "日常群聊互动（非攻略）" if is_archived_group(title) else "日常朋友/熟人（非攻略）"
-            bind(self.personaBadge, default_key)
-            badge = T(default_key)
-        tips = [f"会话：{title}", f"关系：{rel or badge}"]
+            badge = f"{persona.label} · {T(default_key)}"
+            self.personaBadge.setText(badge)
+        tips = [
+            f"会话：{title}",
+            f"人格：{persona.label}（{persona.description}）",
+            f"关系：{rel or badge}",
+        ]
         if bg:
             tips.append(f"背景：{bg}")
         if tone:
@@ -1494,6 +1568,14 @@ class Overlay:
         if stats:
             tips.append(f"记录统计：{stats}")
         self.personaBadge.setToolTip("\n".join(tips))
+
+    def _persona_choice_changed(self, index: int):
+        if not 0 <= index < len(personas.PERSONAS):
+            return
+        persona = personas.PERSONAS[index]
+        self.inlinePersonaHint.setText(
+            f"{persona.description}  适用：{' / '.join(persona.scenes)}"
+        )
 
     def _toggle_persona_card(self):
         if not self._shown:
@@ -1512,8 +1594,12 @@ class Overlay:
         rel = settings.RELATION_TYPES[max(0, self.inlineRelationBox.currentIndex())]
         bg = self.inlineBackgroundEdit.toPlainText().strip()
         tone = self.inlineToneEdit.text().strip()
+        persona = personas.PERSONAS[max(0, self.inlinePersonaBox.currentIndex())].id
         try:
-            settings.save_profile(title, background=bg, relation=rel, my_tone=tone, profile_key=pkey)
+            settings.save_profile(
+                title, background=bg, relation=rel, my_tone=tone,
+                persona=persona, profile_key=pkey,
+            )
         except ValueError as exc:
             self.set_status(str(exc), "warning")
             return

@@ -16,6 +16,7 @@ import os
 import sys  # 只为下面这一处：打包后 __file__ 指向临时解包目录，config.json 得放在 exe 旁边才存得住
 import threading
 
+from core import personas
 from core.providers import CUSTOM, DRAFT_PROVIDERS, JEV_ENV, JEV_PROVIDERS, LEGACY, LLM_ENV
 from app import chatapps
 
@@ -190,12 +191,16 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
         row = {}
     rev = int(row.get("rev") or 0) if isinstance(row.get("rev"), int) else 0
     if row.get("_deleted"):
-        return {"relation": "", "background": "", "my_tone": "", "stats_note": "", "rev": rev}
+        return {
+            "relation": "", "background": "", "my_tone": "", "stats_note": "",
+            "persona": personas.DEFAULT_PERSONA, "rev": rev,
+        }
     return {
         "relation": str(row.get("relation") or ""),
         "background": str(row.get("background") or ""),
         "my_tone": str(row.get("my_tone") or ""),
         "stats_note": str(row.get("stats_note") or ""),
+        "persona": personas.normalize(row.get("persona")),
         "rev": rev,
     }
 
@@ -212,6 +217,7 @@ def save_profile(
     relation: str | None = None,
     my_tone: str | None = None,
     stats_note: str | None = None,
+    persona: str | None = None,
     profile_key: str | None = None,
     expected_rev: int | None = None,
 ) -> bool:
@@ -244,11 +250,13 @@ def save_profile(
             # User manually edited or reset the persona while background summary was in flight
             return False
         was_deleted = bool(prev.get("_deleted")) if isinstance(prev, dict) else False
+        kept_persona = personas.normalize(prev.get("persona")) if not was_deleted else personas.DEFAULT_PERSONA
         entry = {
             "relation": ("" if was_deleted else prev.get("relation", "")) if relation is None else str(relation).strip()[:80],
             "background": str(background).strip()[:350],
             "my_tone": ("" if was_deleted else prev.get("my_tone", "")) if my_tone is None else str(my_tone).strip()[:150],
             "stats_note": ("" if was_deleted else prev.get("stats_note", "")) if stats_note is None else str(stats_note).strip()[:150],
+            "persona": kept_persona if persona is None else personas.normalize(persona),
             "rev": cur_rev + 1,
         }
         if pkey:
@@ -312,7 +320,11 @@ def profile_context(title: str, *, profile_key: str | None = None, redact_title:
     rel = row["relation"].strip()
     bg = row["background"].strip()
     tone = row["my_tone"].strip()
+    persona_note = personas.context(row.get("persona"))
     hide_name = redact_sensitive() if redact_title is None else bool(redact_title)
+
+    def with_persona(text: str) -> str:
+        return f"{text}；{persona_note}" if persona_note else text
 
     if chatapps.is_archived_group(title):
         if title == chatapps.ARCHIVED_GROUP_CHAT:
@@ -331,8 +343,10 @@ def profile_context(title: str, *, profile_key: str | None = None, redact_title:
         if tone:
             parts.append(f"我在该群平时说话风格：{tone}")
         if len(parts) == 1:
-            return base + "，群友日常交流，请按发言人名字、引用链和图片内容自然口语接话，绝不套用恋爱攻略话术。"
-        return "；".join(parts) + "（群聊场景，绝不套用恋爱攻略话术）"
+            return with_persona(
+                base + "，群友日常交流，请按发言人名字、引用链和图片内容自然口语接话，绝不套用恋爱攻略话术。"
+            )
+        return with_persona("；".join(parts) + "（群聊场景，绝不套用恋爱攻略话术）")
 
     if chatapps.is_archived_chat(title):
         if rel in ROMANTIC_RELATIONS:
@@ -341,15 +355,19 @@ def profile_context(title: str, *, profile_key: str | None = None, redact_title:
                 parts.append(f"关系背景：{bg}")
             if tone:
                 parts.append(f"我对TA平时说话口吻：{tone}")
-            return "；".join(parts)
+            return with_persona("；".join(parts))
         if (rel and rel != "默认日常（普通朋友/熟人）") or bg or tone:
             parts = [f"双方真实关系：{rel or '日常朋友/熟人'}"]
             if bg:
                 parts.append(f"相处背景与互动特点：{bg}")
             if tone:
                 parts.append(f"我对TA平时的说话口吻：{tone}")
-            return "；".join(parts) + "（非恋爱攻略场景，请严格贴合该身份分寸与平时语气自然回复）"
-        return "日常一对一私聊（普通朋友/同学/熟人，请根据对话里的实际称呼、话题和熟稔度自然回复，不要默认当成情侣或恋爱攻略对象）"
+            return with_persona(
+                "；".join(parts) + "（非恋爱攻略场景，请严格贴合该身份分寸与平时语气自然回复）"
+            )
+        return with_persona(
+            "日常一对一私聊（普通朋友/同学/熟人，请根据对话里的实际称呼、话题和熟稔度自然回复，不要默认当成情侣或恋爱攻略对象）"
+        )
 
     if (rel and rel != "默认日常（普通朋友/熟人）") or bg or tone:
         parts = [f"双方关系：{rel or relationship()}"]
@@ -357,8 +375,8 @@ def profile_context(title: str, *, profile_key: str | None = None, redact_title:
             parts.append(f"相处背景：{bg}")
         if tone:
             parts.append(f"平时口吻：{tone}")
-        return "；".join(parts)
-    return relationship()
+        return with_persona("；".join(parts))
+    return with_persona(relationship())
 
 def redact_sensitive() -> bool:
     """发送给模型前是否替换常见敏感信息；默认开。"""

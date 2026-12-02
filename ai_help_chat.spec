@@ -11,10 +11,11 @@ hiddenimports = [
     # 父进程这边 engine 也是运行时才走到，一并钉死，别指望静态分析都能扫出来
     "app.worker", "app.capture", "app.ocr", "app.fill", "app.overlay", "app.settings",
     "app.version", "app.update", "app.debugwin", "app.qq_group", "app.wechat_moect",
-    "app.ui_theme",
+    "app.ui_theme", "app.onboarding",
     "services.qq_chat_archive.scope",
     "core.engine", "core.draft", "core.fast_strategy", "core.jev_client", "core.questions",
     "core.providers", "core.llm", "core.privacy",
+    "core.personas",
 ]
 datas, binaries = [], []
 datas += [("app/assets", "app/assets")]  # 按钮轻触声与下拉箭头

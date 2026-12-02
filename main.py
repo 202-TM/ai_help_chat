@@ -677,6 +677,7 @@ if __name__ == "__main__":
         result_of=lambda t: chats.get(t, {}).get("result"),
     )
     ov.start_archive_sync()
+    guide_opened = ov.maybe_show_onboarding()
     if not ov.qqGroup.configured:
         try:
             state["hwnd"], found = find_chat_hwnd()
@@ -690,7 +691,7 @@ if __name__ == "__main__":
         ov.set_capture(False, "微信(Moect) 与 QQ 会话已通过本地数据库实时同步；如需屏幕采集其他软件可点右上角开启")
     if settings.debug_view():
         set_debug(True)
-    if not settings.has_key():
+    if not settings.has_key() and not guide_opened:
         ov.set_status("请先在设置中配置模型", "warning")
         ov.after(0, ov.open_settings)
     if settings.check_update() and update.parse_version(VERSION):

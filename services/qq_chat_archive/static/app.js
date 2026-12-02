@@ -2,6 +2,7 @@
    所有消息文本用 textContent 写入，不拼接 HTML。 */
 const TOKEN_KEY = 'qq_archive_ui_token';
 const SOUND_KEY = 'qq_archive_sound';
+const GUIDE_KEY = 'qq_archive_onboarding_v1';
 
 (() => {
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
@@ -31,6 +32,14 @@ const state = {
   detail: false,
   sessionsSig: '',
 };
+
+function guideSeen() {
+  try { return localStorage.getItem(GUIDE_KEY) === '1'; } catch (_) { return false; }
+}
+
+function markGuideSeen() {
+  try { localStorage.setItem(GUIDE_KEY, '1'); } catch (_) { /* 本地偏好不可用时只影响自动弹出 */ }
+}
 
 function authHeaders(extra = {}) {
   const tok = localStorage.getItem(TOKEN_KEY) || '';
@@ -170,6 +179,68 @@ const Transition = {
       }
     }, 230);
     return true;
+  },
+};
+
+/* ---------- 首次操作指引 ---------- */
+const Guide = {
+  index: 0,
+  steps: [],
+  dialog: null,
+  init() {
+    this.dialog = $('#guide');
+    if (!this.dialog) return;
+    this.steps = Array.from(this.dialog.querySelectorAll('.guide-step'));
+    $('#guide-open').addEventListener('click', () => this.open());
+    $('#guide-close').addEventListener('click', () => this.close());
+    $('#guide-skip').addEventListener('click', () => this.close());
+    $('#guide-prev').addEventListener('click', () => this.go(this.index - 1));
+    $('#guide-next').addEventListener('click', () => {
+      if (this.index >= this.steps.length - 1) this.close();
+      else this.go(this.index + 1);
+    });
+    this.dialog.addEventListener('cancel', () => markGuideSeen());
+    this.dialog.addEventListener('close', () => markGuideSeen());
+  },
+  reduced() {
+    return matchMedia('(prefers-reduced-motion: reduce)').matches;
+  },
+  focusStep(step) {
+    const heading = step && step.querySelector('h3');
+    if (!heading) return;
+    heading.setAttribute('tabindex', '-1');
+    heading.focus({ preventScroll: true });
+  },
+  open() {
+    if (!this.dialog || this.dialog.open) return;
+    markGuideSeen();
+    this.go(0, false);
+    if (typeof this.dialog.showModal === 'function') this.dialog.showModal();
+    else this.dialog.setAttribute('open', '');
+    this.focusStep(this.steps[0]);
+  },
+  close() {
+    markGuideSeen();
+    if (!this.dialog) return;
+    if (typeof this.dialog.close === 'function' && this.dialog.open) this.dialog.close();
+    else this.dialog.removeAttribute('open');
+    $('#guide-open').focus({ preventScroll: true });
+  },
+  go(index, animate = true) {
+    if (!this.steps.length) return;
+    const target = Math.max(0, Math.min(this.steps.length - 1, index));
+    this.index = target;
+    this.steps.forEach((step, i) => {
+      step.hidden = i !== target;
+      step.classList.toggle('enter', i === target && animate && !this.reduced());
+    });
+    const current = this.steps[target];
+    this.focusStep(current);
+    $('#guide-count').textContent = `${target + 1} / ${this.steps.length}`;
+    $('#guide-fill').style.width = `${((target + 1) / this.steps.length) * 100}%`;
+    $('#guide-prev').hidden = target === 0;
+    $('#guide-skip').hidden = target === this.steps.length - 1;
+    $('#guide-next').textContent = target === this.steps.length - 1 ? '开始浏览' : '下一步';
   },
 };
 
@@ -455,6 +526,7 @@ function bindEvents() {
 
 function start() {
   Transition.init();
+  Guide.init();
   bindSound();
   bindEvents();
   setView('sessions');
@@ -463,6 +535,7 @@ function start() {
   loadMessages(true);
   setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 5000);
   setInterval(() => { if (document.visibilityState === 'visible') loadSessions(); }, 30000);
+  if (!guideSeen()) setTimeout(() => Guide.open(), 320);
 }
 
 start();
