@@ -11,6 +11,8 @@ typesafe-sdk                  # Jev judging over TypeSafe direct (api.typesafe.a
 anthropic                     # Anthropic Messages
 
 winsdk                        # Windows.Media.Ocr: the ko/ja recognizers RapidOCR's zh/en models lack
+cryptography                  # SQLCipher4 page decryption for WeChat 4.x (Moect) local databases
+zstandard                     # WCDB zstd message decompression for WeChat 4.x local databases
 
 # optional, only for the two old UIA probes (already disproved; install to reproduce)
 # uiautomation                # probe_win.py / probe_win2.py

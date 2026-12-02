@@ -71,6 +71,36 @@ QQ = ChatApp("qq", "QQ", ("qq.exe",), "", ("QQ",), "rapidocr", "", _qq_me,
 APPS = {a.key: a for a in (WECHAT, KAKAOTALK, QQ)}
 DEFAULT = WECHAT
 
+ARCHIVED_GROUP_CHAT = "置顶群聊（QQ 归档）"
+ARCHIVED_GROUP_SUFFIX = " · QQ 群聊"
+ARCHIVED_PRIVATE_SUFFIX = " · QQ 私聊"
+WECHAT_GROUP_SUFFIX = " · 微信群聊"
+WECHAT_PRIVATE_SUFFIX = " · 微信私聊"
+
+
+def is_wechat_archived(title: str | None) -> bool:
+    t = title or ""
+    return t.endswith(WECHAT_GROUP_SUFFIX) or t.endswith(WECHAT_PRIVATE_SUFFIX)
+
+
+def is_archived_chat(title: str | None) -> bool:
+    t = title or ""
+    return (
+        t == ARCHIVED_GROUP_CHAT
+        or t.endswith(ARCHIVED_GROUP_SUFFIX)
+        or t.endswith(ARCHIVED_PRIVATE_SUFFIX)
+        or is_wechat_archived(t)
+    )
+
+
+def is_archived_group(title: str | None) -> bool:
+    t = title or ""
+    return (
+        t == ARCHIVED_GROUP_CHAT
+        or t.endswith(ARCHIVED_GROUP_SUFFIX)
+        or t.endswith(WECHAT_GROUP_SUFFIX)
+    )
+
 
 def by_exe(exe: str) -> ChatApp | None:
     return next((a for a in APPS.values() if exe in a.exes), None)

@@ -19,6 +19,7 @@ import sys
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
+from app import settings
 from core.engine import analyze
 from core.jev_client import JevError
 from core.questions import guidance_text
@@ -50,8 +51,13 @@ def main() -> int:
     print("对话:")
     for w, t in MESSAGES:
         print(f"  {w}: {t}")
+    owned_key = settings.llm_key_for(PROVIDER)
+    if not owned_key and settings.key_owner() not in ("", PROVIDER):
+        print(f"\n失败: 当前已保存的 LLM_API_KEY 属于 {settings.key_owner()}，不会发往 {PROVIDER}")
+        return 1
     try:
-        r = analyze(MESSAGES, RELATIONSHIP, provider=PROVIDER, jev_provider=JEV_PROVIDER)
+        r = analyze(MESSAGES, RELATIONSHIP, provider=PROVIDER, jev_provider=JEV_PROVIDER,
+                    api_key=owned_key or None)
     except JevError as e:
         print(f"\n失败: {e}")
         return 1

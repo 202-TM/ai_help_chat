@@ -9,6 +9,7 @@ from __future__ import annotations
 
 try:
     from .draft import draft_candidates
+    from .fast_strategy import fast_analyze
     from .jev_client import JevError, _api_key, ask
     from .judge import judge
     from .privacy import redact_messages, redact_text
@@ -16,6 +17,7 @@ try:
     from .questions import JUDGE_QUESTIONS, build_rank_question, build_state, guidance_text
 except ImportError:
     from draft import draft_candidates
+    from fast_strategy import fast_analyze
     from jev_client import JevError, _api_key, ask
     from judge import judge
     from privacy import redact_messages, redact_text
@@ -44,7 +46,9 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             base_url: str | None = None, reply_to: str | None = None, style: str = "",
             thinking: bool = False, jev_provider: str = "typesafe",
             jev_model: str | None = None, api_key: str | None = None,
-            redact_sensitive: bool = True) -> dict:
+            redact_sensitive: bool = True, *, fast_mode: bool = False,
+            is_group: bool | None = None,
+            known_names: list[str] | None = None) -> dict:
     """messages: [(from, text)] from ∈ {her, me}，最新一条在最后；
     群聊里可以带第三项 name（说这句话的人），单聊不带。
 
@@ -62,11 +66,40 @@ def analyze(messages: list, relationship: str, model: str | None = None,
     model = str(model or spec.default or "").strip()
     if not model:
         raise JevError(f"{spec.name} 需要先选择模型")
+    name_map: dict[str, str] = {}
     model_reply_to = reply_to
     if redact_sensitive:
-        messages, model_reply_to = redact_messages(messages, reply_to)
-        relationship = redact_text(relationship)
-        style = redact_text(style)
+        messages, model_reply_to = redact_messages(messages, reply_to, known_names=known_names, name_map_out=name_map)
+        relationship = redact_text(relationship, name_map=name_map)
+        style = redact_text(style, name_map=name_map)
+    else:
+        # Normalize any 4-tuple (who, text, sender, known_names) down to 2/3-tuple
+        messages = [
+            (m[:3] if (not isinstance(m, dict) and len(m) >= 3 and m[2]) else (m[:2] if not isinstance(m, dict) else m))
+            for m in messages
+        ]
+    if fast_mode:
+        is_grp = bool(is_group) if is_group is not None else bool(
+            reply_to
+            or "群" in str(relationship or "")
+            or any((m.get("name") if isinstance(m, dict) else (m[2] if len(m) > 2 else None)) for m in messages)
+        )
+        res = fast_analyze(
+            messages,
+            relationship,
+            provider=provider,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            keep=context,
+            reply_to=model_reply_to,
+            style=style,
+            thinking=thinking,
+            is_group=is_grp,
+            timeout=timeout,
+        )
+        res["reply_to"] = reply_to
+        return res
     state = build_state(messages, relationship, keep=context, reply_to=model_reply_to)
     usage: dict = {}
     answers: dict = {}
@@ -101,7 +134,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
         raise JevError("起草结果没有可用候选回复")
 
     if len(candidates) >= 2:
-        questions = build_rank_question(candidates)
+        rank_cands = [redact_text(c, name_map=name_map) for c in candidates] if redact_sensitive else candidates
+        questions = build_rank_question(rank_cands)
         try:
             if used_jev:
                 second = ask(state, questions, timeout=timeout,
