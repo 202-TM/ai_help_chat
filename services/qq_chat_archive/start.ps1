@@ -41,36 +41,6 @@ try {
         }
     }
     if (-not $healthy) { throw 'Archive failed to start. See service.stderr.log.' }
-    if ($config.jev_group) {
-        $groupUrl = 'http://127.0.0.1:' + $config.jev_group.port
-        $groupRunning = $false
-        try {
-            $groupHealth = Invoke-RestMethod ($groupUrl + '/health') -TimeoutSec 2
-            $groupRunning = $groupHealth.service -eq 'Jev QQ Group'
-        } catch {}
-        if (-not $groupRunning -and $null -ne $lockStream) {
-            $groupLaunch = @{
-                FilePath = $pythonPath
-                ArgumentList = '-B -u group_bridge.py'
-                WorkingDirectory = $archiveRoot
-                WindowStyle = 'Hidden'
-                RedirectStandardOutput = (Join-Path $archiveRoot 'group-bridge.stdout.log')
-                RedirectStandardError = (Join-Path $archiveRoot 'group-bridge.stderr.log')
-            }
-            $bridgeProc = Start-Process @groupLaunch -PassThru
-            for ($attempt = 0; $attempt -lt 30; $attempt++) {
-                Start-Sleep -Milliseconds 200
-                try {
-                    $groupHealth = Invoke-RestMethod ($groupUrl + '/health') -TimeoutSec 1
-                    if ($groupHealth.service -eq 'Jev QQ Group') {
-                        $bridgeProc.Id | Set-Content -Encoding ASCII -LiteralPath (Join-Path $archiveRoot 'group-bridge.pid')
-                        break
-                    }
-                } catch {}
-                if ($bridgeProc.HasExited) { break }
-            }
-        }
-    }
 } finally {
     if ($null -ne $lockStream) { $lockStream.Dispose() }
 }

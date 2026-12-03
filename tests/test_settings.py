@@ -44,6 +44,48 @@ def test_unowned_llm_key_is_not_guessed_for_any_provider(monkeypatch):
     assert settings.llm_key_for("moonshot") == ""
 
 
+def test_key_present_distinguishes_untrusted_key_from_usable_key(monkeypatch):
+    _fake_read(monkeypatch, {
+        "draft_provider": "deepseek",
+        "key_owner": "deepseek",
+        "key_fingerprint": settings.key_fingerprint("sk-old"),
+    })
+    _fake_env(monkeypatch, {LLM_ENV: "sk-new"})
+
+    assert settings.key_present() is True
+    assert settings.has_llm_key() is False
+    assert settings.llm_key_for("deepseek") == ""
+
+
+def test_saved_registry_key_overrides_stale_process_environment(monkeypatch):
+    saved_key = "sk-saved"
+    stale_key = "sk-stale"
+    _fake_read(monkeypatch, {
+        "draft_provider": "deepseek",
+        "key_owner": "deepseek",
+        "key_fingerprint": settings.key_fingerprint(saved_key),
+    })
+    monkeypatch.setattr(settings, "_read_env", lambda name: saved_key if name == LLM_ENV else "")
+
+    assert settings.llm_key_for("deepseek") == saved_key
+
+
+def test_registry_key_is_preferred_over_process_environment(monkeypatch):
+    registry_key = "sk-registry"
+    stale_key = "sk-stale"
+    _fake_read(monkeypatch, {
+        "draft_provider": "deepseek",
+        "key_owner": "deepseek",
+        "key_fingerprint": settings.key_fingerprint(registry_key),
+    })
+    actual_env = {LLM_ENV: stale_key}
+
+    def read_env(name):
+        return {LLM_ENV: registry_key}.get(name, "")
+
+    monkeypatch.setattr(settings, "_read_env", read_env)
+    assert settings.llm_key_for("deepseek") == registry_key
+
 def test_legacy_key_does_not_cross_over_when_owner_is_another_provider(monkeypatch):
     _fake_read(monkeypatch, {"key_owner": "moonshot"})
     _fake_env(monkeypatch, {"DEEPSEEK_API_KEY": "sk-legacy"})

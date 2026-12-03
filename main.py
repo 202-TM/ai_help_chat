@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 
-from app import chatapps, settings, update, worker
+from app import activity, chatapps, settings, update, worker
 from app.capture import find_chat_hwnd
 from app.fill import fill
 from app.i18n import T
@@ -71,8 +71,6 @@ def can_auto_switch():
     current = ov.current_chat()
     if current and (is_chat_busy(current) or current in summarizing_persona):
         return False
-    if getattr(ov, "has_unsent_draft", lambda: False)() is True:
-        return False
     return True
 
 
@@ -104,6 +102,7 @@ def fill_reply(text):
         if target:
             text = f"@{target} " + text
     fill(state["hwnd"], state["area"], text)
+    activity.log("填入", f"已写入「{shown}」的输入框（未发送）", level="success")
 
 
 def spawn_worker():
@@ -158,6 +157,7 @@ def on_toggle_capture(on):
             state["hwnd"], found = find_chat_hwnd()
             state["app"] = found.key
         except RuntimeError:
+            activity.log("采集", "未找到聊天窗口，屏幕采集未开启", level="warning")
             ov.set_capture(False, "未找到聊天窗口，打开后再开启采集")
             return
         child = spawn_worker()
@@ -166,7 +166,6 @@ def on_toggle_capture(on):
 
 def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names):
     try:
-        use_fast = not bool(cfg.get("has_jev_key"))
         out = analyze(
             msgs, cfg["relationship"],
             context=cfg["context"],
@@ -178,14 +177,19 @@ def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names):
             style=cfg["style"],
             redact_sensitive=cfg["redact_sensitive"],
             thinking=cfg["thinking"],
-            jev_provider=cfg["jev_provider"],
-            jev_model=cfg["jev_model"] or None,
-            fast_mode=use_fast,
             is_group=is_group,
             known_names=known_names,
         )
         results.put(("ok", out, title, revision))
+        activity.log(
+            "模型",
+            f"「{title}」生成完成 · {len(out.get('candidates') or [])} 条候选",
+            level="success",
+        )
     except Exception as e:
+        status = getattr(e, "status", None)
+        reason = f"HTTP {status}" if isinstance(status, int) else type(e).__name__
+        activity.log("模型", f"「{title}」生成失败 · {reason}", level="error")
         results.put(("err", f"{T('分析失败: ')}{e}", title, revision))
 
 
@@ -225,6 +229,11 @@ def start_analyze(title, msgs, *, silent=False):
     is_group = chatapps.is_archived_group(title) if archived else bool(chat["senders"])
     reply_to = target_of(title) if settings.reply_target() else None
     known_names = list(ov.known_names_of(title)) if hasattr(ov, "known_names_of") else []
+    activity.log(
+        "模型",
+        f"请求模型 · {cfg['provider_name']} / {cfg['model'] or '默认'} · 会话「{title}」",
+        level="busy",
+    )
     _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group, known_names)
 
 
@@ -517,6 +526,7 @@ def drain():
         if kind == "dead":
             state["area"] = None
             state["busy"] = False
+            activity.log("采集", f"采集进程已退出 · {msg[1]}", level="error")
             for t_key, c in chats.items():
                 if not chatapps.is_archived_chat(t_key):
                     c["rev"] += 1
@@ -533,6 +543,8 @@ def drain():
             continue
         _, title, new, area = msg
         state["area"] = area
+        if new:
+            activity.log("识别", f"「{title}」识别到 {len(new)} 条新消息（仅计数）", level="success")
         chat = chat_of(title)
         chat["rev"] += 1
         if chat["result"] is not None:
@@ -677,6 +689,12 @@ if __name__ == "__main__":
         result_of=lambda t: chats.get(t, {}).get("result"),
     )
     ov.start_archive_sync()
+    activity.log(
+        "启动",
+        f"AI Help Chat v{VERSION} 已启动 · "
+        + ("微信 / QQ 本地数据源可用" if ov.qqGroup.configured else "等待配置微信或 QQ 数据源"),
+        level="success" if ov.qqGroup.configured else "info",
+    )
     guide_opened = ov.maybe_show_onboarding()
     if not ov.qqGroup.configured:
         try:

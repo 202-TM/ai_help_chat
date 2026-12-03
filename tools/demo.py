@@ -3,14 +3,14 @@
 
 链路是三段式：判断（7 道题） → 带着判断起草 3 条 → 排序。
 
-只需一把起草 key（LLM_API_KEY）；JEV_API_KEY 可选，不填则复用起草 API 做判断。
+只需一把起草 key（LLM_API_KEY）；判断和起草共用同一来源。
 
-    set JEV_API_KEY=...   &  set LLM_API_KEY=...    (Windows)
-    export JEV_API_KEY=... && export LLM_API_KEY=...(mac/Linux)
+    set LLM_API_KEY=...                (Windows)
+    export LLM_API_KEY=...             (mac/Linux)
     python tools/demo.py
 
-默认：判断优先 TypeSafe（没 key 自动降级），起草走 DeepSeek 官网直连。
-换别家改下面两个常量（可选的来源见 core/providers.py 的两张表）。
+默认：判断和起草都走 DeepSeek 官网直连。
+换别家改下面的常量（可选的来源见 core/providers.py 的表）。
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 from app import settings
 from core.engine import analyze
-from core.jev_client import JevError
+from core.errors import ModelError
 from core.questions import guidance_text
 
 MESSAGES = [
@@ -33,7 +33,6 @@ MESSAGES = [
 ]
 RELATIONSHIP = "romantic partners"
 PROVIDER = "deepseek"        # 起草来源，见 core.providers.DRAFT_PROVIDERS
-JEV_PROVIDER = "typesafe"  # 判断来源：typesafe（可选）
 
 
 def fmt(name: str, ans: dict) -> str:
@@ -56,9 +55,8 @@ def main() -> int:
         print(f"\n失败: 当前已保存的 LLM_API_KEY 属于 {settings.key_owner()}，不会发往 {PROVIDER}")
         return 1
     try:
-        r = analyze(MESSAGES, RELATIONSHIP, provider=PROVIDER, jev_provider=JEV_PROVIDER,
-                    api_key=owned_key or None)
-    except JevError as e:
+        r = analyze(MESSAGES, RELATIONSHIP, provider=PROVIDER, api_key=owned_key or None)
+    except ModelError as e:
         print(f"\n失败: {e}")
         return 1
 
@@ -72,7 +70,7 @@ def main() -> int:
     if block:
         print("\n" + block)
 
-    print("\n候选（Jev 排序，★ = 推荐）:")
+    print("\n候选（模型排序，★ = 推荐）:")
     scores = r.get("scores")
     for i, c in enumerate(r["candidates"]):
         pct = f"  {scores[i]:.0%}" if scores else ""

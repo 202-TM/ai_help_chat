@@ -21,6 +21,22 @@ const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 const number = (value) => Number(value || 0).toLocaleString('zh-CN');
 const mobile = () => matchMedia('(max-width: 899px)').matches;
+const isoDay = (date) => [
+  date.getFullYear(),
+  String(date.getMonth() + 1).padStart(2, '0'),
+  String(date.getDate()).padStart(2, '0'),
+].join('-');
+
+function ensureDates() {
+  const from = $('#assistant-from');
+  const to = $('#assistant-to');
+  if (!from.value) {
+    const start = new Date();
+    start.setDate(start.getDate() - 29);
+    from.value = isoDay(start);
+  }
+  if (!to.value) to.value = isoDay(new Date());
+}
 
 const state = {
   selected: null,
@@ -31,7 +47,9 @@ const state = {
   view: 'sessions',
   detail: false,
   sessionsSig: '',
+  platform: 'all',
   assistant: null,
+  selectionClient: 'm-' + Math.random().toString(36).slice(2),
 };
 
 function guideSeen() {
@@ -134,6 +152,26 @@ function syncMute() {
   button.setAttribute('aria-pressed', String(!Sound.muted));
   button.title = Sound.muted ? '音效已关闭' : '音效已开启';
   $('#mute-icon').textContent = Sound.muted ? '⨯' : '♪';
+}
+
+function setProgress(barId, progress) {
+  const track = $('#' + barId);
+  if (!track) return;
+  const fill = track.firstElementChild;
+  track.classList.remove('indeterminate');
+  if (progress && progress.state === 'running') {
+    const total = Number(progress.total || 0);
+    const processed = Math.max(0, Math.min(Number(progress.processed || 0), total));
+    track.hidden = false;
+    if (total > 0) {
+      fill.style.width = `${Math.max(4, processed * 100 / total)}%`;
+    } else {
+      track.classList.add('indeterminate');
+      fill.style.width = '';
+    }
+    return;
+  }
+  track.hidden = true;
 }
 
 /* ---------- 像素网格切屏 ---------- */
@@ -297,6 +335,7 @@ function renderSessions(rows) {
   const list = $('#sessions');
   const signature = JSON.stringify(rows.map((conversation) => [
     conversation.kind, conversation.peer, conversation.display_name, conversation.count,
+    conversation.source || 'qq',
   ]));
   if (signature === state.sessionsSig) return;
   state.sessionsSig = signature;
@@ -308,9 +347,11 @@ function renderSessions(rows) {
     const name = conversation.display_name || conversation.peer_uin;
     const button = node('button', undefined, 'session');
     button.type = 'button';
+    const platform = conversation.source === 'wechat' ? '微信' : 'QQ';
     button.append(
       node('b', name),
-      node('small', `${conversation.kind === 'group' ? '群聊' : '私聊'} · ${number(conversation.count)} 条`),
+      node('small', `${platform} ${conversation.kind === 'group' ? '群聊' : '私聊'} · ${
+        Number(conversation.count) > 0 ? `${number(conversation.count)} 条` : '选择后拉取'}`),
     );
     if (state.selected && state.selected.peer === conversation.peer
         && state.selected.kind === conversation.kind) {
@@ -323,20 +364,66 @@ function renderSessions(rows) {
 
 async function loadSessions() {
   try {
-    renderSessions(await api('/api/conversations?account_only=1'));
+    const params = new URLSearchParams({ account_only: '1' });
+    if (state.platform !== 'all') params.set('source', state.platform);
+    renderSessions(await api('/api/conversations?' + params));
+    showWechatHint();
   } catch (error) {
     state.sessionsSig = '';
     $('#sessions').replaceChildren(node('p', error.message, 'error'));
   }
 }
 
+function showWechatHint() {
+  const hint = $('#wechat-status');
+  if (!hint) return;
+  const empty = !$('#sessions').querySelector('.session');
+  hint.hidden = !(state.platform === 'wechat' && empty);
+  hint.textContent = '微信还没有可读会话。请在电脑端完成一次「微信接入」并保持微信登录。';
+}
+
+function showPickHint(text = '选择左侧会话并设置起止日期，再点击会话拉取该范围的聊天内容。') {
+  const box = $('#messages');
+  box.replaceChildren(node('p', text, 'empty'));
+  $('#msg-count').textContent = '';
+  $('#more').hidden = true;
+}
+
 async function selectSession(conversation, name, button) {
+  ensureDates();
+  const dateFrom = $('#assistant-from').value;
+  const dateTo = $('#assistant-to').value;
+  if (!dateFrom || !dateTo) {
+    showPickHint('先设置开始和结束日期，再点击会话拉取该范围消息。');
+    return;
+  }
   state.selected = conversation;
   $('#title').textContent = name;
   $('#all').classList.remove('chip--on');
   $('#all').setAttribute('aria-pressed', 'false');
   $$('.session').forEach((item) => item.removeAttribute('aria-current'));
   if (button) button.setAttribute('aria-current', 'true');
+  try {
+    await api('/api/selection', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_id: state.selectionClient,
+        revision: Date.now(),
+        kind: conversation.kind,
+        peer: conversation.peer,
+        peer_uin: conversation.peer_uin || conversation.peer,
+        date_from: dateFrom,
+        date_to: dateTo,
+      }),
+    });
+  } catch (error) {
+    state.selected = null;
+    if (button) button.removeAttribute('aria-current');
+    $('#title').textContent = '请选择会话';
+    showPickHint('选择范围失败：' + error.message);
+    return;
+  }
   openDetail();
   await loadMessages(true);
 }
@@ -393,6 +480,10 @@ async function attachAuthImage(img, link, id) {
 }
 
 async function loadMessages(reset = false, target = '#messages', filtered = false) {
+  if (!filtered && !state.selected) {
+    showPickHint();
+    return;
+  }
   const seq = ++state.seq;
   if (state.abort) state.abort.abort();
   const controller = new AbortController();
@@ -408,7 +499,7 @@ async function loadMessages(reset = false, target = '#messages', filtered = fals
       box.replaceChildren();
     }
     const params = new URLSearchParams({ q: filtered ? $('#query').value : '', limit: 60, account_only: '1' });
-    const conversation = filtered ? null : state.selected;
+    const conversation = state.selected;
     if (conversation) {
       params.set('kind', conversation.kind);
       params.set('peer', conversation.peer);
@@ -479,6 +570,7 @@ async function loadStatus() {
     }
     if (data.pending_events) text += ` · ${number(data.pending_events)} 个事件待入库`;
     $('#progress').textContent = text;
+    setProgress('import-progress', progress);
   } catch (error) {
     connection.textContent = error.message;
     connection.className = 'conn error';
@@ -514,17 +606,27 @@ async function loadAssistant() {
 }
 
 async function loadAssistantPeers(scope) {
-  const rows = await api('/api/conversations?account_only=1');
+  const source = $('#assistant-source').value;
+  const params = new URLSearchParams({ account_only: '1' });
+  if (source !== 'all') params.set('source', source);
+  const rows = await api('/api/conversations?' + params);
   const select = $('#assistant-peer');
   const current = scope && scope.kind && scope.peer
     ? `${scope.kind}:${scope.peer}` : select.value;
   select.replaceChildren(...rows.map((conversation) => {
+    const platform = conversation.source === 'wechat' ? '微信' : 'QQ';
     const name = conversation.display_name || conversation.peer_uin || conversation.peer;
-    const option = node('option', `${conversation.kind === 'group' ? '群聊' : '私聊'} · ${name}`);
+    const option = node('option', `${platform} ${conversation.kind === 'group' ? '群聊' : '私聊'} · ${name}`);
     option.value = `${conversation.kind}:${conversation.peer}`;
     return option;
   }));
   if (!rows.length) return;
+  if (!select.options.length && current) {
+    const empty = node('option', '没有该来源会话，请切换来源');
+    empty.disabled = true;
+    select.append(empty);
+    return;
+  }
   const exists = Array.from(select.options).some((option) => option.value === current);
   select.value = exists ? current : select.options[0].value;
 }
@@ -571,6 +673,7 @@ async function generateCandidates(event) {
   const button = $('#assistant-generate');
   button.disabled = true;
   status.textContent = '正在读取范围内消息并生成…';
+  setProgress('assistant-progress', { state: 'running' });
   try {
     await api('/api/assistant/scope', {
       method: 'POST',
@@ -584,6 +687,7 @@ async function generateCandidates(event) {
     status.textContent = error.message;
   } finally {
     button.disabled = false;
+    setProgress('assistant-progress', null);
   }
 }
 
@@ -621,19 +725,37 @@ function bindEvents() {
   });
   $('#all').addEventListener('click', async () => {
     state.selected = null;
-    $('#title').textContent = '全部会话';
-    $('#all').classList.add('chip--on');
-    $('#all').setAttribute('aria-pressed', 'true');
+    $('#title').textContent = '请选择会话';
+    $('#all').classList.remove('chip--on');
+    $('#all').setAttribute('aria-pressed', 'false');
     $$('.session').forEach((button) => button.removeAttribute('aria-current'));
-    await loadMessages(true);
+    showPickHint();
   });
   $('#more').addEventListener('click', () => loadMessages(false));
   $('#refresh-sessions').addEventListener('click', loadSessions);
   $('#refresh-status').addEventListener('click', loadStatus);
+  $$('.platform-chip').forEach((button) => button.addEventListener('click', async () => {
+    state.platform = button.dataset.source || 'all';
+    $$('.platform-chip').forEach((item) => {
+      item.classList.toggle('chip--on', item === button);
+      item.setAttribute('aria-pressed', item === button ? 'true' : 'false');
+    });
+    await loadSessions();
+  }));
+  $('#assistant-source').addEventListener('change', async () => {
+    $('#assistant-peer').replaceChildren();
+    await loadAssistantPeers();
+  });
   $('#assistant-key-save').addEventListener('click', saveAssistantKey);
   $('#assistant-form').addEventListener('submit', generateCandidates);
   $('#search-form').addEventListener('submit', (event) => {
     event.preventDefault();
+    if (!state.selected) {
+      $('#search-results').replaceChildren(
+        node('p', '先在会话页选择会话并设置起止日期，再搜索该范围内的文字。', 'empty'),
+      );
+      return;
+    }
     clearBlobs();
     loadMessages(true, '#search-results', true);
   });
@@ -665,10 +787,11 @@ function start() {
   bindSound();
   bindEvents();
   setView('sessions');
+  ensureDates();
+  showPickHint();
   loadStatus();
   loadSessions();
   loadAssistant();
-  loadMessages(true);
   setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 5000);
   setInterval(() => { if (document.visibilityState === 'visible') loadSessions(); }, 30000);
   if (!guideSeen()) setTimeout(() => Guide.open(), 320);

@@ -13,7 +13,7 @@ hiddenimports = [
     "app.version", "app.update", "app.debugwin", "app.qq_group", "app.wechat_moect",
     "app.ui_theme", "app.onboarding",
     "services.qq_chat_archive.scope",
-    "core.engine", "core.draft", "core.fast_strategy", "core.jev_client", "core.questions",
+    "core.engine", "core.draft", "core.fast_strategy", "core.questions",
     "core.providers", "core.llm", "core.privacy",
     "core.personas",
 ]
@@ -24,9 +24,8 @@ for pkg in (
     "onnxruntime",           # capi 下面那堆 DLL
     "qfluentwidgets",        # qss / 图标资源
     "windows_capture",       # Rust 编译的 .pyd
-    # 三个模型 SDK：core/llm.py 和 jev_client 里是**函数内 import**，静态分析扫不到，必须显式收
+    # 模型 SDK：core/llm.py 里是**函数内 import**，静态分析扫不到，必须显式收
     "openai",
-    "typesafe_sdk",
     "anthropic",
     "cryptography",
     "zstandard",

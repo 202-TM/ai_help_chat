@@ -48,17 +48,23 @@
             <h2 id="sessions-heading">会话</h2>
             <button id="refresh-sessions" class="pf-btn ghost icon" type="button" aria-label="刷新会话列表">⟳</button>
           </div>
-          <button id="all" class="chip chip--on" type="button" aria-pressed="true">全部会话</button>
+          <div class="platform-filter" role="group" aria-label="会话来源">
+            <button class="chip platform-chip" type="button" data-source="all" aria-pressed="true">全部</button>
+            <button class="chip platform-chip" type="button" data-source="qq" aria-pressed="false">QQ</button>
+            <button class="chip platform-chip" type="button" data-source="wechat" aria-pressed="false">微信</button>
+          </div>
+          <p id="wechat-status" class="muted small" hidden></p>
+          <button id="all" class="chip" type="button" aria-pressed="false">清除选择</button>
           <div id="sessions" class="session-list"></div>
         </div>
 
         <div class="pane msg-pane" id="msg-pane">
           <div class="pane-head">
             <button id="back" class="pf-btn ghost icon back" type="button" aria-label="返回会话列表">←</button>
-            <h2 id="title" tabindex="-1">全部会话</h2>
+            <h2 id="title" tabindex="-1">请选择会话</h2>
             <span id="msg-count" class="muted"></span>
           </div>
-          <p id="notice" class="muted notice">图片已保存后可点开查看；缺失图片会保留占位。</p>
+          <p id="notice" class="muted notice">先选会话、设置起止日期，再点会话拉取该范围消息；改日期后再次点击会话即可重新拉取。</p>
           <button id="more" class="pf-btn secondary more" type="button" hidden>加载更早记录</button>
           <div id="messages" class="messages" role="log" aria-live="polite"></div>
         </div>
@@ -93,6 +99,14 @@
             <span id="assistant-key-status" class="muted small">Key 只保存在本机服务，不写进聊天记录。</span>
           </div>
           <label class="field">
+            <span>会话来源</span>
+            <select id="assistant-source" class="input">
+              <option value="all">全部</option>
+              <option value="qq">QQ</option>
+              <option value="wechat">微信</option>
+            </select>
+          </label>
+          <label class="field">
             <span>会话</span>
             <select id="assistant-peer" class="input"></select>
           </label>
@@ -112,6 +126,7 @@
           <button id="assistant-generate" class="pf-btn primary" type="submit">生成 3 条候选</button>
         </form>
         <div id="assistant-results" class="candidates" role="log" aria-live="polite"></div>
+          <div class="progress-track" id="assistant-progress" aria-hidden="true"><i></i></div>
       </div>
     </section>
 
@@ -123,6 +138,7 @@
         </div>
         <div id="stats" class="stats"></div>
         <p id="progress" class="progress">正在读取状态…</p>
+        <div class="progress-track" id="import-progress" aria-hidden="true"><i></i></div>
         <div class="actions">
           <button id="reconcile" class="pf-btn primary" type="button">补拉最近记录</button>
           <button id="retry" class="pf-btn secondary" type="button">重试缺失图片</button>
@@ -142,7 +158,7 @@
     </div>
 
     <div class="guide-meter" aria-hidden="true">
-      <span id="guide-count">1 / 5</span>
+            <span id="guide-count">1 / 6</span>
       <span class="guide-track"><i id="guide-fill"></i></span>
     </div>
 
@@ -161,20 +177,31 @@
       </section>
 
       <section class="guide-step" data-step="1" hidden>
-        <p class="guide-kicker">第 1 步 · 模型</p>
+        <p class="guide-kicker">第 1 步 · 微信接入</p>
+        <h3>在电脑上完成一次接入</h3>
+        <ol class="guide-list">
+          <li>在电脑端打开本应用，按引导安装并启动 Moect。</li>
+          <li>保持微信登录，回到引导页点「我已连接」。</li>
+          <li>检测到密钥后，手机会自动读取微信会话列表。</li>
+        </ol>
+        <p class="guide-note">手机不安装 Moect，也不读取手机微信记录；微信密钥只能由电脑端生成本机缓存。</p>
+      </section>
+
+      <section class="guide-step" data-step="2" hidden>
+        <p class="guide-kicker">第 2 步 · 模型</p>
         <h3>填 DeepSeek API Key</h3>
         <ol class="guide-list">
           <li>打开 DeepSeek 控制台，创建以 <code>sk-</code> 开头的 API Key。</li>
           <li>回到本页「助手」标签，把 Key 粘贴到输入框。</li>
           <li>点「保存 Key」，手机端即可直接生成候选。</li>
-          <li>JEV 可以留空，程序会自动复用起草模型做判断。</li>
+          <li>判断和起草共用这一把 Key，不需要再配置第二个服务。</li>
         </ol>
         <a class="pf-btn secondary guide-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">打开 DeepSeek API Keys</a>
         <p class="guide-note">Key 只保存在本机归档服务的数据目录，不会出现在聊天记录或页面源码里。</p>
       </section>
 
-      <section class="guide-step" data-step="2" hidden>
-        <p class="guide-kicker">第 2 步 · 严格范围</p>
+      <section class="guide-step" data-step="3" hidden>
+        <p class="guide-kicker">第 3 步 · 严格范围</p>
         <h3>只拉取选中的联系人或群</h3>
         <ol class="guide-list">
           <li>在「助手」页的会话下拉里选择联系人或群。</li>
@@ -185,8 +212,8 @@
         <p class="guide-note">日期按北京时间自然日计算，结束日期包含当天；开始日期不能晚于结束日期。</p>
       </section>
 
-      <section class="guide-step" data-step="3" hidden>
-        <p class="guide-kicker">第 3 步 · 每会话独立</p>
+      <section class="guide-step" data-step="4" hidden>
+        <p class="guide-kicker">第 4 步 · 每会话独立</p>
         <h3>为会话选择人格</h3>
         <p>人格只改变「怎么说」，不改变事实、安全边界、候选数量和输出结构。每个会话独立保存。</p>
         <div class="persona-grid">
@@ -202,8 +229,8 @@
         <p class="guide-note">在「助手」页选择人格并填写关系、背景；这些设置会保存在本机服务，下次打开仍然有效。</p>
       </section>
 
-      <section class="guide-step" data-step="4" hidden>
-        <p class="guide-kicker">第 4 步 · 生成与浏览</p>
+      <section class="guide-step" data-step="5" hidden>
+        <p class="guide-kicker">第 5 步 · 生成与浏览</p>
         <h3>任一端生成，发送前确认</h3>
         <ol class="guide-list">
           <li>手机或电脑都可以点「生成」得到 3 条候选。</li>

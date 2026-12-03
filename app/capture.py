@@ -2,6 +2,7 @@
 """找聊天窗口 + Windows Graphics Capture 盯着它 + 从帧里定位消息区。帧全程内存，绝不落盘。"""
 import ctypes
 import os
+import re
 import time
 from ctypes import wintypes
 
@@ -74,6 +75,43 @@ def find_chat_hwnd(want=None):
     if any(f[3] is chatapps.QQ for f in found):
         raise RuntimeError("QQ 会话窗口没开：双击联系人/群打开独立聊天窗口后再试")
     raise RuntimeError("没找到聊天窗口，开着吗？")
+
+
+def find_conversation_hwnd(title_match: str):
+    """Find the foreground-style top-level QQ/WeChat window whose title matches a conversation name."""
+    clean = " ".join(str(title_match or "").strip().split())
+    if not clean:
+        return None
+    k32 = ctypes.windll.kernel32
+    found = []
+
+    def exe_of(pid):
+        handle = k32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ""
+        buf, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint(1024)
+        ok = k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+        k32.CloseHandle(handle)
+        return os.path.basename(buf.value).lower() if ok else ""
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def callback(hwnd, _):
+        if not u32.IsWindowVisible(hwnd):
+            return True
+        pid = ctypes.c_ulong()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        app = chatapps.by_exe(exe_of(pid.value))
+        if not app:
+            return True
+        buf = ctypes.create_unicode_buffer(256)
+        u32.GetWindowTextW(hwnd, buf, 256)
+        title = " ".join(buf.value.strip().split())
+        if title == clean or title.startswith(clean):
+            found.append((hwnd, title))
+        return True
+
+    u32.EnumWindows(callback, 0)
+    return found[0][0] if found else None
 
 
 def find_wechat_hwnd():

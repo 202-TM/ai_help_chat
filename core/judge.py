@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """用起草模型做判断的轻量实现。
 
-没有配置 JEV_API_KEY 时，engine 会调用这里：把对话和问题集交给同一个 OpenAI /
+engine 会调用这里：把对话和问题集交给同一个 OpenAI /
 Anthropic 兼容接口，要求模型返回严格 JSON。解析时只接受问题里真实存在的 choice key，
 分数会夹到 0~9，脏字段直接丢弃，避免模型胡编把界面搞崩。
 """
@@ -11,10 +11,10 @@ import json
 import re
 
 try:
-    from .jev_client import JevError
+    from .errors import ModelError
     from .llm import chat
 except ImportError:
-    from jev_client import JevError
+    from errors import ModelError
     from llm import chat
 
 _SYSTEM = (
@@ -42,13 +42,13 @@ def _json_object(text: str) -> dict:
     raw = re.sub(r"\s*```$", "", raw)
     start, end = raw.find("{"), raw.rfind("}")
     if start < 0 or end <= start:
-        raise JevError("判断结果不是 JSON")
+        raise ModelError("判断结果不是 JSON")
     try:
         data = json.loads(raw[start:end + 1])
     except (TypeError, ValueError) as exc:
-        raise JevError(f"判断结果 JSON 解析失败: {exc}") from None
+        raise ModelError(f"判断结果 JSON 解析失败: {exc}") from None
     if not isinstance(data, dict):
-        raise JevError("判断结果不是 JSON 对象")
+        raise ModelError("判断结果不是 JSON 对象")
     return data
 
 
@@ -101,9 +101,9 @@ def _parse_answers(data: dict, questions: dict) -> dict:
 
 def judge(state: dict, questions: dict, api_type: str, base_url: str | None,
           key: str, model: str | None, timeout: float = 30) -> dict:
-    """让 LLM 回答判断问题，返回和 JEV 相同的 ``{"answers", "usage"}`` 形状。"""
+    """让 LLM 回答判断问题，返回 ``{"answers", "usage"}`` 形状。"""
     if not (model or "").strip():
-        raise JevError("判断缺少模型 id")
+        raise ModelError("判断缺少模型 id")
     prompt = json.dumps({"chat": state.get("chat") or {}, "questions": questions},
                         ensure_ascii=False)
     text = chat(api_type, base_url, key, model, _SYSTEM, [prompt],

@@ -1,4 +1,4 @@
-"""Fixed Jev question set. Instructions/criteria in English; chat text stays Chinese."""
+"""Fixed judging question set. Instructions/criteria in English; chat text stays Chinese."""
 
 from __future__ import annotations
 
@@ -228,7 +228,7 @@ _GUIDE_FIELDS = (("true_intent", "对方意图"), ("she_needs", "对方需要"),
 
 
 def guidance_text(answers: dict) -> str:
-    """Jev 判断 → 喂给起草的中文小抄。只写有答案的那几项；没答案返回空串。"""
+    """模型判断 → 喂给起草的中文小抄。只写有答案的那几项；没答案返回空串。"""
     lines = []
     for name, title in _GUIDE_FIELDS:
         choice = ((answers or {}).get(name) or {}).get("choice")
@@ -246,7 +246,7 @@ def guidance_text(answers: dict) -> str:
         lines.append("- " + "；".join(tail))
     if not lines:
         return ""
-    return "判断参考（Jev 给的，起草要顺着它写，但口吻仍按我的）：\n" + "\n".join(lines)
+    return "判断参考（判断模型给的，起草要顺着它写，但口吻仍按我的）：\n" + "\n".join(lines)
 
 
 def build_state(messages: list, relationship: str, keep: int = 10,

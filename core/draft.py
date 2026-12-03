@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """起草 3 条候选回复。来源见 core/providers.DRAFT_PROVIDERS，OpenAI / Anthropic 两种 API 的调用在 core/llm.py。
 
-跟 jev_client 一样：key 只从环境变量读（起草这把叫 LLM_API_KEY）、绝不把 key 打进日志。
-默认带着 Jev 的判断写（engine 先问一轮，guidance 参数）；拿不到判断就退回盲起草。排序交给 Jev。
+key 只从环境变量读（起草这把叫 LLM_API_KEY）、绝不把 key 打进日志。
+默认带着判断写（engine 先问一轮，guidance 参数）；拿不到判断就退回盲起草。
 """
 from __future__ import annotations
 
@@ -10,11 +10,11 @@ import json
 import re
 
 try:  # 当模块导入 / 当脚本直接跑 都能用
-    from .jev_client import JevError, _api_key  # 复用 key 读取
+    from .errors import ModelError, _api_key
     from .llm import chat
     from .providers import DRAFT_PROVIDERS, LLM_ENV, get_draft
 except ImportError:
-    from jev_client import JevError, _api_key
+    from errors import ModelError, _api_key
     from llm import chat
     from providers import DRAFT_PROVIDERS, LLM_ENV, get_draft
 
@@ -83,14 +83,14 @@ def _parse_candidates(content: str) -> list[str]:
         got += [c for c in (_clean(str(x)) for x in items) if c]
     if got:
         return got[:3]
-    raise JevError(f"起草结果解析不出候选: {content[:200]!r}")
+    raise ModelError(f"起草结果解析不出候选: {content[:200]!r}")
 
 
 def _parse_three(content: str) -> list[str]:
     """严格版：不足 3 条就抛（自测用）。"""
     got = _parse_candidates(content)
     if len(got) < 3:
-        raise JevError(f"起草结果解析不出 3 条: {content[:200]!r}")
+        raise ModelError(f"起草结果解析不出 3 条: {content[:200]!r}")
     return got
 
 
@@ -164,7 +164,7 @@ def draft_candidates(messages: list, relationship: str, provider: str = "deepsee
     reply_to: 群聊里指定回复给谁；None = 正常回复。
     style: 用户自己描述的口吻（设置里的「说话风格」），空就只靠样本模仿。
     thinking: 思考模式，默认关（慢且贵）；开了模型会先想再写。设置里的开关。
-    guidance: Jev 的判断小抄（core.questions.guidance_text），空就是盲起草。
+    guidance: 判断小抄（core.questions.guidance_text），空就是盲起草。
     api_key: 由设置层确认过归属的 key；源码工具直接运行时才从环境变量取。
     provider ∈ DRAFT_PROVIDERS；model=None 用该来源的默认模型；base_url 只有自定义来源要传。"""
     spec = get_draft(provider)
@@ -210,7 +210,7 @@ def draft_candidates(messages: list, relationship: str, provider: str = "deepsee
                 user, content,
                 f"只给了 {len(cands)} 条能用的。再给 {need} 条跟上面不一样、也别照抄对方原话的候选，"
                 f"只输出这 {need} 条的 JSON 数组。"]))
-        except JevError:
+        except ModelError:
             extra = []
         cands = _sanitize(cands + extra, suspects, her_recent)
     return cands[:3]  # 可能仍不足 3 条，下游按实际条数处理
@@ -225,7 +225,7 @@ if __name__ == "__main__":
     try:
         _parse_three("只有一条")
         raise SystemExit("应当抛错")
-    except JevError:
+    except ModelError:
         pass
     assert _parse_candidates('["只有一条"]') == ["只有一条"]
     assert _parse_candidates('["好，明天下午"]\n["好嘞，明天聊"]\n["行，今晚弄"]') == ["好，明天下午", "好嘞，明天聊", "行，今晚弄"]

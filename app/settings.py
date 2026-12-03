@@ -2,7 +2,7 @@
 """设置持久化。key 硬约束（docs/KICKOFF.md #6）：只进环境变量，绝不落文件；其余设置落 config.json。
 
 key 的持久化走 Windows 用户环境变量（注册表 HKCU\\Environment，跟 setx 写的是同一个地方）。
-判断 JEV_API_KEY 可选；起草 LLM_API_KEY 必填，所有 OpenAI/Anthropic 兼容来源共用这一把。
+起草 LLM_API_KEY 必填，所有 OpenAI/Anthropic 兼容来源共用这一把。
 读的时候先看进程环境，没有就直接读注册表——IDE 启动时把环境快照拿走了，之后再 Run 继承的还是旧环境，
 只靠 os.environ 会「保存了下次打开还是没有」。"""
 from __future__ import annotations
@@ -17,7 +17,7 @@ import sys  # 只为下面这一处：打包后 __file__ 指向临时解包目�
 import threading
 
 from core import personas
-from core.providers import CUSTOM, DRAFT_PROVIDERS, JEV_ENV, JEV_PROVIDERS, LEGACY, LLM_ENV
+from core.providers import CUSTOM, DRAFT_PROVIDERS, LEGACY, LLM_ENV
 from app import chatapps, shared_state
 
 _ROOT = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
@@ -25,7 +25,7 @@ _ROOT = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
 _CONFIG = os.path.join(_ROOT, "config.json")
 _DEFAULT_RELATIONSHIP = "friends"
 _DEFAULT_CONTEXT = 10
-_DEFAULT_JEV = "typesafe"
+_DEFAULT_RANGE_DAYS = 30
 _DEFAULT_DRAFT = "deepseek"
 _LOCK = threading.RLock()
 RELATION_TYPES = (
@@ -126,18 +126,21 @@ def style() -> str:
     """用户自己描述的说话风格（可选，自由文本），只喂给起草模型。默认空 = 只照着最近的消息模仿。"""
     return str(_read("style") or "")
 
+def default_persona() -> str:
+    """新会话未单独设定人格时使用的默认人格（白名单 ID）。"""
+    return personas.normalize(_read("default_persona"))
+
+def range_days() -> int:
+    """默认拉取天数：新会话打开时自动回填的日期跨度。1~3650，脏数据退默认 30 天。"""
+    try:
+        n = int(_read("range_days", _DEFAULT_RANGE_DAYS))
+    except (TypeError, ValueError):
+        return _DEFAULT_RANGE_DAYS
+    return max(1, min(3650, n))
+
 def language() -> str:
     """配置中选择的界面语言；启动环境变量的覆盖由 i18n 处理。"""
     return str(_read("lang") or "zh").strip().lower()
-
-def jev_provider() -> str:
-    """判断模型走哪家：目前只有 typesafe（可选增强）。"""
-    v = _read("jev_provider")
-    return v if v in JEV_PROVIDERS else _DEFAULT_JEV
-
-def jev_model() -> str:
-    """判断模型 id；空 = 用该来源的默认模型。"""
-    return str(_read("jev_model") or "") or JEV_PROVIDERS[jev_provider()].default
 
 def draft_provider() -> str:
     """起草走哪家（见 core/providers.DRAFT_PROVIDERS）。未知值退回默认 DeepSeek。"""
@@ -201,7 +204,7 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
                 "background": "" if known_rel else shared_rel,
                 "my_tone": "",
                 "stats_note": "",
-                "persona": personas.normalize(shared.get("persona")),
+                "persona": personas.normalize(shared.get("persona") or default_persona()),
                 "rev": 0,
                 "_shared": True,
             }
@@ -209,14 +212,14 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
     if row.get("_deleted"):
         return {
             "relation": "", "background": "", "my_tone": "", "stats_note": "",
-            "persona": personas.DEFAULT_PERSONA, "rev": rev,
+            "persona": default_persona(), "rev": rev,
         }
     return {
         "relation": str(row.get("relation") or ""),
         "background": str(row.get("background") or ""),
         "my_tone": str(row.get("my_tone") or ""),
         "stats_note": str(row.get("stats_note") or ""),
-        "persona": personas.normalize(row.get("persona")),
+        "persona": personas.normalize(row.get("persona") or default_persona()),
         "rev": rev,
     }
 
@@ -412,17 +415,18 @@ def debug_view() -> bool:
 
 def _read_env(env_name: str) -> str:
     """进程环境优先；没有就读注册表并带进进程环境，之后 core/ 里按 os.environ 读就有了。"""
-    v = os.environ.get(env_name, "").strip()
-    if not v:
-        try:
-            import winreg
+    registry_value = ""
+    try:
+        import winreg
 
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
-                v = str(winreg.QueryValueEx(k, env_name)[0]).strip()
-        except Exception:  # 非 Windows / 没这个值
-            v = ""
-        if v:
-            os.environ[env_name] = v
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            registry_value = str(winreg.QueryValueEx(k, env_name)[0]).strip()
+    except Exception:
+        registry_value = ""
+    v = registry_value or os.environ.get(env_name, "").strip()
+    if not v:
+        return ""
+    os.environ[env_name] = v
     return v
 
 def _set_key(env_name: str, value: str) -> None:
@@ -459,19 +463,16 @@ def _base_scope(value: str | None) -> str:
     return str(value or "").strip().rstrip("/")
 
 
-def jev_key() -> str:
-    """判断那把 key，两家来源共用。"""
-    return _read_env(JEV_ENV)
-
-def has_jev_key() -> bool:
-    return bool(jev_key())
-
 def llm_key() -> str:
     """当前起草来源真正可用的 key；别的来源留下的 key 不算。"""
     return llm_key_for(draft_provider())
 
 def has_llm_key() -> bool:
     return bool(llm_key())
+
+def key_present() -> bool:
+    """环境/注册表里是否有 LLM key；只用于提示重填，不代表它已绑定当前来源。"""
+    return bool(_read_env(LLM_ENV))
 
 def key_owner() -> str:
     """当前 key 属于哪个来源。
@@ -537,7 +538,7 @@ def has_llm_key_for(provider: str) -> bool:
     return bool(llm_key_for(provider))
 
 def has_key() -> bool:
-    """界面上的「配没配好」以当前起草来源为准；JEV 是可选项。"""
+    """界面上的「配没配好」以当前起草来源为准。"""
     return has_llm_key_for(draft_provider())
 
 
@@ -559,9 +560,6 @@ def analysis_snapshot(title: str | None = None, *, profile_key: str | None = Non
             "api_key": llm_key_for(provider, base),
             "thinking": thinking(),
             "redact_sensitive": redact_on,
-            "jev_provider": jev_provider(),
-            "jev_model": jev_model(),
-            "has_jev_key": has_jev_key(),
         }
 
 
@@ -581,17 +579,16 @@ def _write_config(data: dict) -> None:
 
 @_locked
 def save(relationship_text: str | None = None, context_n: int | None = None, *,
-         jev_provider_text: str | None = None, jev_key_text: str | None = None,
-         jev_model_text: str | None = None, draft_provider_text: str | None = None,
+         draft_provider_text: str | None = None,
          llm_key_text: str | None = None, draft_model_text: str | None = None,
          draft_base_url_text: str | None = None, reply_target_on: bool | None = None,
          auto_analyze_on: bool | None = None, redact_sensitive_on: bool | None = None,
          style_text: str | None = None, thinking_on: bool | None = None,
          check_update_on: bool | None = None, debug_view_on: bool | None = None,
-         lang_text: str | None = None, key_owner_text: str | None = None) -> None:
-    """每个参数为空/None = 保留当前值。两把 key 写进程环境 + HKCU\\Environment，不写任何文件。"""
+         lang_text: str | None = None, key_owner_text: str | None = None,
+         default_persona_text: str | None = None, range_days_n: int | None = None) -> None:
+    """每个参数为空/None = 保留当前值。key 写进程环境 + HKCU\\Environment，不写任何文件。"""
     with _file_lock():
-        jev = jev_provider_text if jev_provider_text in JEV_PROVIDERS else jev_provider()
         draft = draft_provider_text if draft_provider_text in DRAFT_PROVIDERS else draft_provider()
         owner = key_owner_text if key_owner_text is not None else key_owner()
         if llm_key_text:
@@ -608,8 +605,6 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
             "relationship": relationship_text or relationship(),
             "context": n,
             "style": keep(style_text, "style"),
-            "jev_provider": jev,
-            "jev_model": keep(jev_model_text, "jev_model"),
             "draft_provider": draft,
             "draft_model": keep(draft_model_text, "draft_model"),
             "draft_base_url": keep(draft_base_url_text, "draft_base_url"),
@@ -623,6 +618,10 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
             "thinking": flag(thinking_on, thinking),
             "check_update": flag(check_update_on, check_update),
             "debug_view": flag(debug_view_on, debug_view),
+            "default_persona": (default_persona() if default_persona_text is None
+                                else personas.normalize(default_persona_text)),
+            "range_days": (range_days() if range_days_n is None
+                           else max(1, min(3650, int(range_days_n)))),
             "app_profiles": existing_profiles if isinstance(existing_profiles, dict) else {},
         }
         lang = _read("lang") if lang_text is None else lang_text.strip().lower()
@@ -630,7 +629,7 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
             data["lang"] = lang
         _write_config(data)
         wrote_key = False
-        for env, typed in ((JEV_ENV, jev_key_text), (LLM_ENV, llm_key_text)):
+        for env, typed in ((LLM_ENV, llm_key_text),):
             if typed:
                 _set_key(env, typed)
                 wrote_key = True

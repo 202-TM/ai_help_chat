@@ -16,7 +16,8 @@ from unittest.mock import patch
 from app import settings
 
 
-_STATES = ("ready", "waiting", "loading", "error", "setup", "settings", "paused", "debug")
+_STATES = ("ready", "waiting", "loading", "error", "setup", "settings", "paused", "debug",
+           "activity", "onboarding")
 
 # 调试视图预览可选用本地的 work/debug-frame.png（只读进内存，不改不存）；没有就退一张空画面
 _FRAME = Path(__file__).resolve().parents[1] / "work" / "debug-frame.png"
@@ -106,14 +107,15 @@ def main() -> int:
     )
     parser.add_argument("--state", choices=_STATES, default="ready", help="预览界面状态")
     parser.add_argument("--screenshot", metavar="PATH", help="将演示界面保存为 PNG 后退出（合成数据，不含微信内容）")
+    parser.add_argument("--width", type=int, help="预览窗口宽度（默认按 Overlay 自身尺寸）")
+    parser.add_argument("--height", type=int, help="预览窗口高度（默认按 Overlay 自身尺寸）")
     args = parser.parse_args()
     target = Path(args.screenshot).expanduser() if args.screenshot else None
 
-    # 演示里：起草走 DeepSeek 官网；JEV 可选，默认没配；界面按已配置展示。
+    # 演示里：起草走 DeepSeek 官网；界面按已配置展示。
     configured = "" if args.state == "setup" else "demo-key"
     demo_settings = {"relationship": "friends", "context": 10,
-                     "jev_key": configured, "llm_key": configured,
-                     "jev_provider": "typesafe", "jev_model": "jev-latest",
+                     "llm_key": configured, "default_persona": "natural", "range_days": 30,
                      "draft_provider": "deepseek", "draft_model": "deepseek-flash",
                      "key_owner": "deepseek",
                      "draft_base_url": "", "reply_target": True,
@@ -121,25 +123,26 @@ def main() -> int:
                      "style": "话少，基本不用标点，急了才发感叹号", "thinking": False,
                      "check_update": True, "debug_view": args.state == "debug"}
 
-    def save_demo_settings(relationship_text=None, context_n=None, *, jev_provider_text=None,
-                           jev_key_text=None, jev_model_text=None, draft_provider_text=None,
+    def save_demo_settings(relationship_text=None, context_n=None, *, draft_provider_text=None,
                            llm_key_text=None, draft_model_text=None, draft_base_url_text=None,
                            reply_target_on=None, redact_sensitive_on=None,
                            style_text=None, thinking_on=None,
                            check_update_on=None, debug_view_on=None, key_owner_text=None,
-                           lang_text=None):
+                           lang_text=None, default_persona_text=None, range_days_n=None):
         if relationship_text:
             demo_settings["relationship"] = relationship_text
         if context_n is not None:
             demo_settings["context"] = context_n
-        for name, value in (("jev_provider", jev_provider_text), ("jev_model", jev_model_text),
-                            ("draft_provider", draft_provider_text), ("draft_model", draft_model_text),
+        for name, value in (("draft_provider", draft_provider_text), ("draft_model", draft_model_text),
                             ("draft_base_url", draft_base_url_text), ("style", style_text)):
             if value is not None:
                 demo_settings[name] = value
-        for name, key in (("jev_key", jev_key_text), ("llm_key", llm_key_text)):
-            if key:
-                demo_settings[name] = key
+        if llm_key_text:
+            demo_settings["llm_key"] = llm_key_text
+        if default_persona_text is not None:
+            demo_settings["default_persona"] = default_persona_text
+        if range_days_n is not None:
+            demo_settings["range_days"] = range_days_n
         if llm_key_text:
             demo_settings["key_owner"] = draft_provider_text or demo_settings["draft_provider"]
         elif key_owner_text is not None:
@@ -150,20 +153,14 @@ def main() -> int:
             if value is not None:
                 demo_settings[name] = bool(value)
 
-    def fake_jev_models(provider, key, timeout=10):
-        """演示不联网：给一小撮假模型，让「获取模型」按钮在本地也走得通。"""
-        return ["jev-1.13.0", "jev-latest", "jev-preview"]
-
     def fake_llm_models(api_type, base_url, api_key, timeout=10):
         return {"anthropic": ["claude-demo-4", "claude-demo-4-mini"],
                 }.get(api_type, ["deepseek-flash", "deepseek-reasoner", "demo-model-a", "demo-model-b"])
 
     # 在创建 Overlay 前替换设置接口，整个事件循环期间都保持隔离。
-    with patch("core.jev_client.list_models", fake_jev_models), patch(
-            "core.llm.list_models", fake_llm_models), patch.multiple(
+    with patch("core.llm.list_models", fake_llm_models), patch.multiple(
         settings,
         has_key=lambda: bool(demo_settings["llm_key"]),
-        has_jev_key=lambda: bool(demo_settings["jev_key"]),
         has_llm_key=lambda: bool(demo_settings["llm_key"]),
         has_llm_key_for=lambda provider: bool(demo_settings["llm_key"]) and
         demo_settings["key_owner"] == provider,
@@ -171,12 +168,11 @@ def main() -> int:
         demo_settings["key_owner"] == provider else "",
         key_owner=lambda: demo_settings["key_owner"],
         key_base_url=lambda: "",
-        jev_key=lambda: demo_settings["jev_key"],
         llm_key=lambda: demo_settings["llm_key"],
         relationship=lambda: demo_settings["relationship"],
         context=lambda: demo_settings["context"],
-        jev_provider=lambda: demo_settings["jev_provider"],
-        jev_model=lambda: demo_settings["jev_model"],
+        default_persona=lambda: demo_settings["default_persona"],
+        range_days=lambda: demo_settings["range_days"],
         draft_provider=lambda: demo_settings["draft_provider"],
         draft_model=lambda: demo_settings["draft_model"],
         draft_base_url=lambda: demo_settings["draft_base_url"],
@@ -199,6 +195,8 @@ def main() -> int:
 
         # 只有当前会话有结果，切到另一个会话就是空态——跟真实情况一致
         ov = Overlay(on_fill=simulate_fill, result_of=lambda t: _RESULT if t == _CHAT else None)
+        if args.width and args.height:
+            ov.win.resize(max(320, args.width), max(360, args.height))
         ov.win.setWindowTitle("ai_help_chat · 界面演示（合成数据）")
         shot = ov.win  # 截图截哪个窗口；调试预览截调试窗
 
@@ -232,6 +230,30 @@ def main() -> int:
             ov.open_settings()
         elif args.state == "paused":
             ov.set_capture(False)
+        elif args.state == "activity":
+            from app import activity
+
+            activity.log("启动", "AI Help Chat v9.9.9 已启动 · 微信 / QQ 本地数据源可用", level="success")
+            activity.log("微信", "会话列表已载入 · 42 个（仅列表，未读取正文）", level="success")
+            activity.log("QQ", "会话列表已载入 · 335 个（仅列表，未读取正文）", level="success")
+            activity.log("选择", "已选择「周末活动群」，等待设置日期后拉取")
+            activity.log("拉取", "按范围读取「周末活动群」 · 2026-11-04 至 2026-12-03", level="busy")
+            activity.log("读取", "「周末活动群」已读取 45 条", level="success")
+            activity.log("模型", "请求模型 · DeepSeek / deepseek-flash · 会话「周末活动群」", level="busy")
+            activity.log("模型", "「周末活动群」生成完成 · 3 条候选", level="success")
+            activity.log("归档", "归档服务进程已启动 · PID 12345 · 端口 http://127.0.0.1:6296", level="success")
+            activity.log("读取", "「示例联系人」读取失败 · QQ 归档服务暂不可用", level="warning")
+            ov.open_activity()
+        elif args.state == "onboarding":
+            from app.onboarding import OnboardingDialog
+
+            with patch("app.onboarding.mark_seen", lambda: None):
+                dialog = OnboardingDialog(ov.win, has_key=True)
+                dialog._index = 2
+                dialog.pages.setCurrentIndex(2)
+                dialog._sync_footer()
+                dialog.show()
+            shot = dialog
         ov.set_update("9.9.9", "https://example.com/releases/latest")
 
         exit_code = 0
@@ -249,7 +271,7 @@ def main() -> int:
                 finally:
                     ov.app.quit()
 
-            QTimer.singleShot(500, save_screenshot)
+            QTimer.singleShot(900 if args.state == "activity" else 500, save_screenshot)
         ov.run()
         return exit_code
 

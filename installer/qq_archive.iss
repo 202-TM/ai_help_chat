@@ -40,7 +40,6 @@ Source: "..\services\qq_chat_archive\archive.py"; DestDir: "{app}"; Flags: ignor
 Source: "..\services\qq_chat_archive\assistant.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\services\qq_chat_archive\config.example.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\services\qq_chat_archive\connect_source.py"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\services\qq_chat_archive\group_bridge.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\services\qq_chat_archive\importer.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\services\qq_chat_archive\media.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\services\qq_chat_archive\model.py"; DestDir: "{app}"; Flags: ignoreversion

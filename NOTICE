@@ -10,6 +10,4 @@
 | windows-capture | MIT | Windows Graphics Capture 的 Python 绑定 |
 | openai | Apache-2.0 | OpenAI 官方 SDK，OpenAI 兼容接口使用 |
 | anthropic | MIT | Anthropic 官方 SDK |
-| typesafe-sdk | MIT | TypeSafe 官方 SDK，可选判断服务使用 |
-
 项目自身版权与许可信息见 LICENSE。

@@ -9,6 +9,9 @@ from model import nt_segments, plain_text, signature, signed_id
 from qqdump_adapter import inspect_snapshot, load_decoder, readonly_database
 from store import Store
 
+CATALOG_VERSION = 2
+CATALOG_SOURCE = 'recent_contact_v3_table'
+
 
 def seed_contacts(store, config):
     metadata = inspect_snapshot(config['profile_db'], config['message_db'], config['account'])
@@ -21,6 +24,67 @@ def seed_contacts(store, config):
     config['owner_uid'] = metadata['owner_uid']
     store.set_state('owner_uid',config.get('owner_uid',config['account']))
     store.commit()
+
+
+def seed_conversations(store, config):
+    """只播种会话目录所需的最小元数据，不读取任何消息正文。
+
+    快照用户第一次打开应用时，`conversations` 还是空的，界面没有可选会话，
+    也就无法触发“按会话 + 日期拉取”。这里只从最近联系人表取 peer 和类型，
+    条数与最后时间统一写 0；正文列 `40800` 和消息表完全不碰。
+    """
+    message = Path(config['message_db']).resolve()
+    profile = Path(config['profile_db']).resolve()
+    fingerprint = ':'.join(str(value) for value in (
+        message, message.stat().st_size, message.stat().st_mtime_ns,
+        profile, profile.stat().st_size, profile.stat().st_mtime_ns,
+    ))
+    state = store.get_state('conversation_catalog', {})
+    if (
+        state.get('version') == CATALOG_VERSION
+        and state.get('source') == CATALOG_SOURCE
+        and state.get('fingerprint') == fingerprint
+        and state.get('complete')
+    ):
+        return int(state.get('count') or 0)
+    uin_by_uid = {str(row['uid']): str(row['uin']) for row in store.db.execute(
+        'SELECT uid,uin FROM contacts WHERE uin IS NOT NULL')}
+    account = str(config['account'])
+    seeded = 0
+    store.db.execute('DELETE FROM conversations WHERE account=?', (account,))
+    with closing(readonly_database(message)) as db:
+        try:
+            rows = db.execute(
+                'SELECT DISTINCT "40021" AS peer, "40055" AS chat_type '
+                'FROM recent_contact_v3_table '
+                'WHERE "40021" IS NOT NULL AND "40021"!=\'\''
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+        for peer_value, chat_type in rows:
+            kind = {'1': 'private', '2': 'group'}.get(str(chat_type or '').strip())
+            peer = str(peer_value or '').strip()
+            if not kind or not peer:
+                continue
+            peer_uin = uin_by_uid.get(peer, peer) if kind == 'private' else peer
+            store.db.execute(
+                '''INSERT INTO conversations(account,kind,peer,peer_uin,title,count,last_ts)
+                   VALUES(?,?,?,?,'',0,0)
+                   ON CONFLICT(account,kind,peer) DO UPDATE SET
+                   peer_uin=excluded.peer_uin,count=0,last_ts=0''',
+                (account, kind, peer, peer_uin),
+            )
+            seeded += 1
+    store.set_state('conversation_catalog', {
+        'version': CATALOG_VERSION,
+        'source': CATALOG_SOURCE,
+        'fingerprint': fingerprint,
+        'count': seeded,
+        'complete': True,
+        'at': time.time(),
+    })
+    store.commit()
+    return seeded
 
 
 def import_snapshot(root,config,table_filter=None,limit=None,peer_filter=None,after_ts=None,end_ts=None):

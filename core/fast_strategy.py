@@ -7,13 +7,13 @@ import math
 
 try:
     from .draft import _clean, _her_recent, _sanitize, _suspects
-    from .jev_client import JevError, _api_key
+    from .errors import ModelError, _api_key
     from .llm import chat as llm_chat
     from .privacy import redact_dossier
     from .providers import LLM_ENV, get_draft
 except ImportError:
     from draft import _clean, _her_recent, _sanitize, _suspects
-    from jev_client import JevError, _api_key
+    from errors import ModelError, _api_key
     from llm import chat as llm_chat
     from privacy import redact_dossier
     from providers import LLM_ENV, get_draft
@@ -135,10 +135,10 @@ def fast_analyze(
     spec = get_draft(provider)
     eff_model = str(model or spec.default or "").strip()
     if not eff_model:
-        raise JevError(f"{spec.name} 需要先选择模型")
+        raise ModelError(f"{spec.name} 需要先选择模型")
     key = api_key if api_key is not None else _api_key(LLM_ENV)
     if not key:
-        raise JevError(f"请先配置 {spec.name} API 密钥")
+        raise ModelError(f"请先配置 {spec.name} API 密钥")
 
     is_romantic = (not is_group) and is_romantic_context(relationship)
     criteria = GROUP_CRITERIA if is_group else (ROMANTIC_CRITERIA if is_romantic else DAILY_PRIVATE_CRITERIA)
@@ -222,9 +222,9 @@ def fast_analyze(
     try:
         data = json.loads(_strip_json_fence(raw))
     except ValueError:
-        raise JevError("模型输出格式无法解析，请重试") from None
+        raise ModelError("模型输出格式无法解析，请重试") from None
     if not isinstance(data, dict):
-        raise JevError("模型返回格式无效")
+        raise ModelError("模型返回格式无效")
 
     default_strategy = "回应" if (is_group or not is_romantic) else "承接"
     raw_strategy = data.get("strategy")
@@ -254,7 +254,7 @@ def fast_analyze(
     her_recent = _her_recent(window)
     cleaned = _sanitize(texts, suspects, her_recent)[:3]
     if not cleaned:
-        raise JevError("起草结果没有可用候选回复")
+        raise ModelError("起草结果没有可用候选回复")
     score_map = {}
     for t, s in zip(texts, raw_scores):
         if t and t not in score_map:
@@ -330,15 +330,15 @@ def summarize_relationship(
     spec = get_draft(provider)
     eff_model = str(model or spec.default or "").strip()
     if not eff_model:
-        raise JevError(f"{spec.name} 需要先选择模型")
+        raise ModelError(f"{spec.name} 需要先选择模型")
     eff_key = key if key is not None else _api_key(LLM_ENV)
     if not eff_key:
-        raise JevError(f"请先配置 {spec.name} API 密钥")
+        raise ModelError(f"请先配置 {spec.name} API 密钥")
 
     working_dossier = redact_dossier(dossier) if redact_sensitive else dict(dossier or {})
     samples = working_dossier.get("samples") or []
     if not samples:
-        raise JevError("该会话暂无足够的历史文字消息可供概括")
+        raise ModelError("该会话暂无足够的历史文字消息可供概括")
 
     is_group = bool(working_dossier.get("is_group"))
     choices = list(relation_choices)
@@ -385,9 +385,9 @@ def summarize_relationship(
     try:
         data = json.loads(_strip_json_fence(raw))
     except ValueError:
-        raise JevError("关系概括返回格式异常，请重试") from None
+        raise ModelError("关系概括返回格式异常，请重试") from None
     if not isinstance(data, dict):
-        raise JevError("关系概括返回格式无效")
+        raise ModelError("关系概括返回格式无效")
 
     raw_rel = data.get("relation")
     rel = raw_rel.strip() if isinstance(raw_rel, str) else ""

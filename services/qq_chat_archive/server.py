@@ -16,7 +16,7 @@ import aiohttp
 from aiohttp import web
 
 import assistant
-from importer import seed_contacts
+from importer import seed_contacts, seed_conversations
 from media import Media
 from model import normalize_event
 from scope import event_in_scope, selected_scope
@@ -100,8 +100,13 @@ class Archive:
         config.setdefault('qqdump_dir', str(Path.home() / '.codex' / 'tools' / 'qq-dump'))
         self.db_path = self.root / 'data' / 'archive.sqlite3'
         self.store = Store(self.db_path)
-        if Path(config.get('profile_db', '')).is_file():
-            seed_contacts(self.store, config)
+        if (Path(config.get('profile_db', '')).is_file()
+                and Path(config.get('message_db', '')).is_file()):
+            try:
+                seed_contacts(self.store, config)
+                seed_conversations(self.store, config)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                LOG.warning('Snapshot catalog seeding skipped: %s', type(exc).__name__)
         self.contacts = self.store.mappings()
         self.selected_only = config.get('capture_mode', 'selected') != 'all'
         self.selection = None
@@ -172,6 +177,12 @@ class Archive:
         except Exception as exc:
             LOG.warning('Scoped snapshot import failed: %s', type(exc).__name__)
             state = {'ok': False, 'key': list(key), 'reason': type(exc).__name__, 'at': time.time()}
+        if not self.store.get_state('import_progress', {}):
+            self.store.set_state('import_progress', {
+                'state': 'complete',
+                'processed_this_run': 0,
+                'total': 0,
+            })
         self.store.set_state('last_scoped_import', state)
         self.store.commit()
         self._import_task = None
@@ -198,6 +209,7 @@ class Archive:
             'ok': True,
             'importing': importing,
             'last': self.store.get_state('last_scoped_import'),
+            'progress': self.store.get_state('import_progress', {}),
         })
 
     async def rpc(self, action, params=None):
@@ -600,7 +612,10 @@ class Archive:
         if self.selected_only:
             with_latest = False
         account = str(self.config['account']) if request.query.get('account_only', '1') in ('1', 'true') else None
-        return web.json_response(await self.read('conversations', limit, account, with_latest))
+        source = str(request.query.get('source') or '').strip().lower()
+        if source not in ('qq', 'wechat'):
+            source = None
+        return web.json_response(await self.read('conversations', limit, account, with_latest, source))
 
     async def _do_sync_peer(self, kind: str, peer: str) -> dict:
         peer_uin = str(peer)

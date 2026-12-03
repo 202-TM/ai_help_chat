@@ -87,7 +87,16 @@ QDateEdit::down-arrow {{
     image: url("{ASSETS}/chevron-down.png");
     width: 9px; height: 9px;
 }}
-QSpinBox {{ padding: 4px 8px; min-height: 20px; }}
+QSpinBox {{ padding: 0px 8px; min-height: 32px; }}
+QProgressBar {{
+    background: {SURFACE_RAISED};
+    border: 1px solid {LINE};
+    border-radius: 2px;
+}}
+QProgressBar::chunk {{
+    background: {RED};
+    border-radius: 2px;
+}}
 QSpinBox::up-button, QSpinBox::down-button {{
     width: 18px;
     background: transparent;

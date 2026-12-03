@@ -9,15 +9,25 @@ from __future__ import annotations
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import HyperlinkButton, LineEdit
+from qfluentwidgets import ComboBox, HyperlinkButton, LineEdit, SwitchButton
 
 from app import settings, ui_theme as ui
+from app import activity, i18n
+from app.i18n import LANGUAGES
 from core import personas
 
 _STORE = ("ai_help_chat", "onboarding")
-_SEEN_KEY = "guide_seen_v1"
+_SEEN_KEY = "guide_seen_v2"
+
+_RELATIONS = (
+    ("恋人", "romantic partners"),
+    ("朋友", "friends"),
+    ("同事", "colleagues"),
+    ("家人", "family"),
+    ("自定义", None),
+)
 
 
 def is_seen() -> bool:
@@ -42,6 +52,7 @@ def save_api_key(text: str) -> tuple[bool, str]:
         settings.save(llm_key_text=key)
     except Exception as exc:
         return False, f"保存失败：{exc}"
+    activity.log("配置", "模型 Key 已保存到本机环境变量（不显示内容）", level="success")
     return True, "已保存到本机环境变量，下一步可以直接生成回复。"
 
 
@@ -66,11 +77,14 @@ def _card(parent: QWidget | None = None) -> QFrame:
 
 
 class OnboardingDialog(QDialog):
-    """五步操作指引；步骤切换沿用覆盖→交换→揭示的像素网格。"""
+    """六步操作指引；步骤切换沿用覆盖→交换→揭示的像素网格。"""
 
-    def __init__(self, parent=None, *, on_open_settings=None, has_key: bool = False):
+    def __init__(self, parent=None, *, on_open_settings=None, has_key: bool = False,
+                 on_preferences_saved=None, on_wechat_connected=None):
         super().__init__(parent)
         self._on_open_settings = on_open_settings
+        self._on_preferences_saved = on_preferences_saved
+        self._on_wechat_connected = on_wechat_connected
         self._has_key = bool(has_key)
         self._index = 0
         self._page_titles: list[QLabel] = []
@@ -102,9 +116,9 @@ class OnboardingDialog(QDialog):
         head_text = QVBoxLayout()
         head_text.setSpacing(1)
         head_text.addWidget(_label("操作指引", 20, ui.TEXT, True))
-        head_text.addWidget(_label("第一次使用，按这五步就能跑通", 12, ui.MUTED))
+        head_text.addWidget(_label("第一次使用，按这六步就能跑通", 12, ui.MUTED))
         header.addLayout(head_text, 1)
-        self.counter = _label("1 / 5", 12, ui.RED_SOFT, True)
+        self.counter = _label("1 / 6", 12, ui.RED_SOFT, True)
         self.counter.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         header.addWidget(self.counter)
         close = ui.make_button("icon", "×", self)
@@ -122,7 +136,9 @@ class OnboardingDialog(QDialog):
 
         self.pages = QStackedWidget(self)
         self.pages.addWidget(self._build_overview())
+        self.pages.addWidget(self._build_wechat())
         self.pages.addWidget(self._build_api_key())
+        self.pages.addWidget(self._build_preferences())
         self.pages.addWidget(self._build_scope())
         self.pages.addWidget(self._build_personas())
         self.pages.addWidget(self._build_finish())
@@ -220,17 +236,84 @@ class OnboardingDialog(QDialog):
         layout.addStretch(1)
         return page
 
+    def _build_wechat(self) -> QWidget:
+        page, layout = self._title(
+            "第 1 步 · 微信",
+            "一键接入微信会话",
+            "微信会话列表由 Moect 生成；首次使用只需保持微信登录并点击一次“连接微信”。",
+        )
+        self._numbered(layout, [
+            ("保持电脑微信登录", "请先登录 Windows 微信 4.x，再继续下一步。"),
+            ("点击“启动 Moect”", "未安装会先打开官方下载页；已安装会自动启动 Moect。"),
+            ("在 Moect 点“连接微信”", "Moect 会生成本机读取凭据，这是微信会话自动载入的唯一前置步骤。"),
+            ("回来点“我已连接”", "程序自动检测 Moect 缓存并刷新微信列表，无需手动选路径。"),
+        ])
+        link = HyperlinkButton("下载 Moect 1.4.0 安装包", "https://github.com/mofan6/Moect/releases/download/v1.4.0/Moect-1.4.0-Setup-x64.exe", self)
+        layout.addWidget(link, 0, Qt.AlignLeft)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.moectButton = ui.make_button("secondary", "启动 Moect", self)
+        self.moectButton.clicked.connect(self._launch_moect)
+        row.addWidget(self.moectButton)
+        self.wechatCheckButton = ui.make_button("primary", "我已连接", self)
+        self.wechatCheckButton.clicked.connect(self._check_wechat_connected)
+        row.addWidget(self.wechatCheckButton)
+        layout.addLayout(row)
+        self.wechatStatus = _label("当前未检测到 Moect 微信密钥缓存。", 12, ui.MUTED)
+        layout.addWidget(self.wechatStatus)
+        layout.addStretch(1)
+        return page
+
+    def _launch_moect(self) -> None:
+        import os
+        import subprocess
+        from pathlib import Path
+
+        candidates = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Moect" / "Moect.exe",
+            Path(os.environ.get("ProgramFiles", "")) / "Moect" / "Moect.exe",
+        ]
+        exe = next((p for p in candidates if p.is_file()), None)
+        if exe is None:
+            import webbrowser
+            webbrowser.open(
+                "https://github.com/mofan6/Moect/releases/download/v1.4.0/"
+                "Moect-1.4.0-Setup-x64.exe"
+            )
+            self.wechatStatus.setText("未找到 Moect，已直接开始下载安装包。安装完成后点“启动 Moect”。")
+            self.wechatStatus.setStyleSheet(
+                f"QLabel {{ color: {ui.WARN}; font-size: 12px; font-weight: 400; }}"
+            )
+            return
+        subprocess.Popen([str(exe)], cwd=str(exe.parent), creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        self.wechatStatus.setText("Moect 已启动。请登录电脑微信，然后点“连接微信”。")
+        self.wechatStatus.setStyleSheet(
+            f"QLabel {{ color: {ui.TEXT_SOFT}; font-size: 12px; font-weight: 400; }}"
+        )
+
+    def _check_wechat_connected(self) -> None:
+        if self._on_wechat_connected is None:
+            return
+        connected = bool(self._on_wechat_connected())
+        self.wechatStatus.setText(
+            "已检测到 Moect 微信密钥，微信列表正在载入。" if connected
+            else "尚未检测到密钥。请确认微信已登录，并在 Moect 点“连接微信”。"
+        )
+        self.wechatStatus.setStyleSheet(
+            f"QLabel {{ color: {ui.OK if connected else ui.WARN}; font-size: 12px; font-weight: 400; }}"
+        )
+
     def _build_api_key(self) -> QWidget:
         page, layout = self._title(
-            "第 1 步 · 模型",
+            "第 2 步 · 模型",
             "配置 DeepSeek API Key",
-            "只需要一把起草 Key，判断会默认复用同一来源。",
+            "只需要一把起草 Key；程序用它同时完成判断和起草。",
         )
         layout.setSpacing(8)
         self._numbered(layout, [
             ("打开 DeepSeek 控制台", "登录后创建 API Key，复制以 sk- 开头的密钥。"),
             ("粘贴到本页输入框", "直接填在下面的输入框，点“保存 Key”立即生效，不用再进设置页。"),
-            ("JEV 可以留空", "JEV/TypeSafe 是可选增强；不填会自动用起草模型做判断。"),
+            ("只需要这一把 Key", "判断和起草共用同一来源，不需要再配置第二个服务。"),
         ])
         link = HyperlinkButton("打开 DeepSeek API Keys", "https://platform.deepseek.com/api_keys", self)
         layout.addWidget(link, 0, Qt.AlignLeft)
@@ -283,9 +366,144 @@ class OnboardingDialog(QDialog):
             self.keyEdit.clear()
             self._sync_footer()
 
+    def _build_preferences(self) -> QWidget:
+        page, layout = self._title(
+            "第 3 步 · 偏好",
+            "把默认习惯一次设好",
+            "这些值会保存到本机 config.json；之后每个新会话都按它起步，随时可以在设置页修改。",
+        )
+        form = _card()
+        box = QVBoxLayout(form)
+        box.setContentsMargins(14, 12, 14, 12)
+        box.setSpacing(6)
+
+        box.addWidget(_label("回复风格", 12, ui.TEXT, True))
+        self.styleEdit = LineEdit(form)
+        self.styleEdit.setPlaceholderText("例如：短句、少用表情、偶尔吐槽")
+        self.styleEdit.setText(settings.style())
+        self.styleEdit.setClearButtonEnabled(True)
+        self.styleEdit.setAccessibleName("默认回复风格")
+        box.addWidget(self.styleEdit)
+
+        box.addWidget(_label("默认关系 / 背景", 12, ui.TEXT, True))
+        self.relationBox = ComboBox(form)
+        for name, _value in _RELATIONS:
+            self.relationBox.addItem(name)
+        self.relEdit = LineEdit(form)
+        self.relEdit.setPlaceholderText("自定义关系或背景，例如：大学室友，最近在准备考研")
+        saved_relation = settings.relationship()
+        relation_index = next(
+            (i for i, (_name, value) in enumerate(_RELATIONS) if value == saved_relation),
+            len(_RELATIONS) - 1,
+        )
+        self.relationBox.setCurrentIndex(relation_index)
+        if relation_index == len(_RELATIONS) - 1:
+            self.relEdit.setText(saved_relation if saved_relation != "friends" else "")
+        self.relationBox.currentIndexChanged.connect(
+            lambda index: self.relEdit.setVisible(index == len(_RELATIONS) - 1)
+        )
+        self.relEdit.setVisible(relation_index == len(_RELATIONS) - 1)
+        box.addWidget(self.relationBox)
+        box.addWidget(self.relEdit)
+
+        box.addWidget(_label("默认人格", 12, ui.TEXT, True))
+        self.personaBox = ComboBox(form)
+        for persona in personas.PERSONAS:
+            self.personaBox.addItem(f"{persona.label} · {persona.description}")
+        persona_index = next(
+            (i for i, persona in enumerate(personas.PERSONAS)
+             if persona.id == settings.default_persona()),
+            0,
+        )
+        self.personaBox.setCurrentIndex(persona_index)
+        box.addWidget(self.personaBox)
+
+        box.addWidget(_label("参考上下文条数（3–30）", 12, ui.TEXT, True))
+        self.contextSpin = QSpinBox(form)
+        self.contextSpin.setRange(3, 30)
+        self.contextSpin.setValue(settings.context())
+        self.contextSpin.setSuffix(" 条")
+        box.addWidget(self.contextSpin)
+
+        box.addWidget(_label("默认拉取天数", 12, ui.TEXT, True))
+        self.rangeSpin = QSpinBox(form)
+        self.rangeSpin.setRange(1, 3650)
+        self.rangeSpin.setValue(settings.range_days())
+        self.rangeSpin.setSuffix(" 天")
+        box.addWidget(self.rangeSpin)
+
+        box.addWidget(_label("界面语言", 12, ui.TEXT, True))
+        self.langBox = ComboBox(form)
+        for name, _code in LANGUAGES:
+            self.langBox.addItem(name)
+        current_lang = settings.language()
+        self.langBox.setCurrentIndex(
+            next((i for i, (_name, code) in enumerate(LANGUAGES) if code == current_lang), 0)
+        )
+        box.addWidget(self.langBox)
+
+        sound_row = QHBoxLayout()
+        sound_row.addWidget(_label("界面音效", 12, ui.TEXT, True), 1)
+        self.soundSwitch = SwitchButton(form)
+        self.soundSwitch.setOnText("开启")
+        self.soundSwitch.setOffText("关闭")
+        self.soundSwitch.setChecked(
+            not bool(QSettings("ai_help_chat", "ui").value("sound_muted", False, type=bool))
+        )
+        sound_row.addWidget(self.soundSwitch)
+        box.addLayout(sound_row)
+
+        self.prefsStatus = _label("", 12, ui.MUTED)
+        box.addWidget(self.prefsStatus)
+        save_button = ui.make_button("primary", "保存这些偏好", form)
+        save_button.clicked.connect(self._save_preferences)
+        box.addWidget(save_button, 0, Qt.AlignLeft)
+        layout.addWidget(form)
+        layout.addStretch(1)
+        return page
+
+    def _save_preferences(self) -> None:
+        index = self.relationBox.currentIndex()
+        relation = _RELATIONS[index][1]
+        if relation is None:
+            relation = self.relEdit.text().strip() or settings.relationship()
+        lang_code = LANGUAGES[max(0, self.langBox.currentIndex())][1]
+        persona_id = personas.PERSONAS[max(0, self.personaBox.currentIndex())].id
+        try:
+            settings.save(
+                relation,
+                self.contextSpin.value(),
+                style_text=self.styleEdit.text().strip(),
+                lang_text=lang_code,
+                default_persona_text=persona_id,
+                range_days_n=self.rangeSpin.value(),
+            )
+            muted = not self.soundSwitch.isChecked()
+            store = QSettings("ai_help_chat", "ui")
+            store.setValue("sound_muted", muted)
+            store.sync()
+        except Exception as exc:
+            self.prefsStatus.setText(f"保存失败：{exc}")
+            self.prefsStatus.setStyleSheet(
+                f"QLabel {{ color: {ui.ERR}; font-size: 12px; font-weight: 400; }}"
+            )
+            return
+        self.prefsStatus.setText("已保存：风格、关系、默认人格、上下文、拉取天数、语言和音效。")
+        self.prefsStatus.setStyleSheet(
+            f"QLabel {{ color: {ui.OK}; font-size: 12px; font-weight: 400; }}"
+        )
+        activity.log(
+            "配置",
+            f"偏好已保存 · 默认人格 {persona_id} · 拉取 {self.rangeSpin.value()} 天",
+            level="success",
+        )
+        i18n.reload(lang_code)
+        if self._on_preferences_saved:
+            self._on_preferences_saved(muted)
+
     def _build_scope(self) -> QWidget:
         page, layout = self._title(
-            "第 2 步 · 范围",
+            "第 4 步 · 范围",
             "只拉取你选中的会话",
             "微信和 QQ 归档默认不会预读其他会话正文。",
         )
@@ -310,7 +528,7 @@ class OnboardingDialog(QDialog):
 
     def _build_personas(self) -> QWidget:
         page, layout = self._title(
-            "第 3 步 · 人格",
+            "第 5 步 · 人格",
             "为每个会话选择说话方式",
             "人格只改变语气和表达，不改变事实、安全边界、候选数量或输出结构。",
         )
@@ -338,7 +556,7 @@ class OnboardingDialog(QDialog):
 
     def _build_finish(self) -> QWidget:
         page, layout = self._title(
-            "第 4 步 · 生成",
+            "第 6 步 · 生成",
             "生成候选，确认后再发送",
             "助手不会按回车、不会点发送，也不会碰转账或红包。",
         )

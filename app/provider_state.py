@@ -12,12 +12,6 @@ from core import providers
 def switch_state(kind: str, provider: str, saved_provider: str, saved_model: str,
                  saved_base: str, table: dict) -> dict:
     """返回切换后应该填回的 model/base，以及是否清空密钥输入框。"""
-    if kind == "jev":
-        return {
-            "model": saved_model if provider == saved_provider else table[provider].default,
-            "base": "",
-            "clear_key": False,
-        }
     return {
         "model": saved_model if provider == saved_provider else (table[provider].default or ""),
         "base": saved_base if (provider == saved_provider and providers.is_custom(provider)) else "",
