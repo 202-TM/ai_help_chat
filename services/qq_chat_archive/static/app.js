@@ -31,6 +31,7 @@ const state = {
   view: 'sessions',
   detail: false,
   sessionsSig: '',
+  assistant: null,
 };
 
 function guideSeen() {
@@ -49,7 +50,11 @@ function authHeaders(extra = {}) {
 async function api(path, options = {}) {
   const r = await fetch(path, { ...options, headers: authHeaders(options.headers || {}) });
   if (r.status === 401) throw new Error('鉴权失效，请通过启动脚本重新打开归档页面');
-  if (!r.ok) throw new Error('请求失败 ' + r.status);
+  if (!r.ok) {
+    let detail = '';
+    try { detail = (await r.text()).slice(0, 200); } catch (_) { /* 只用于提示 */ }
+    throw new Error(detail || ('请求失败 ' + r.status));
+  }
   return r.json();
 }
 
@@ -245,7 +250,7 @@ const Guide = {
 };
 
 /* ---------- 视图切换 ---------- */
-const VIEWS = ['sessions', 'search', 'status'];
+const VIEWS = ['sessions', 'search', 'assistant', 'status'];
 
 function setView(name) {
   state.view = name;
@@ -262,6 +267,7 @@ function go(name) {
   if (name === state.view && !state.detail) return;
   Transition.play(() => {
     setView(name);
+    if (name === 'assistant') loadAssistant();
     window.scrollTo(0, 0);
     const heading = $('#view-' + name + ' h2');
     if (heading) heading.focus({ preventScroll: true });
@@ -479,6 +485,133 @@ async function loadStatus() {
   }
 }
 
+/* ---------- 助手：手机与电脑共用同一份 Key、范围和人格 ---------- */
+async function loadAssistant() {
+  try {
+    const data = await api('/api/assistant/status');
+    state.assistant = data;
+    $('#assistant-key-status').textContent = data.has_key
+      ? `已配置 Key · ${data.model}`
+      : '未配置 Key，粘贴后点保存。';
+    const select = $('#assistant-persona');
+    if (!select.options.length) {
+      (data.personas || []).forEach((persona) => {
+        const option = node('option', `${persona.label} · ${persona.description}`);
+        option.value = persona.id;
+        select.append(option);
+      });
+    }
+    const scope = data.scope || {};
+    if (scope.persona) select.value = scope.persona;
+    if (scope.relation && !$('#assistant-relation').value) $('#assistant-relation').value = scope.relation;
+    if (scope.date_from) $('#assistant-from').value = scope.date_from;
+    if (scope.date_to) $('#assistant-to').value = scope.date_to;
+    await loadAssistantPeers(scope);
+    $('#assistant-conn').textContent = data.has_key ? '可由手机直接生成' : '先填写 Key';
+  } catch (error) {
+    $('#assistant-conn').textContent = error.message;
+  }
+}
+
+async function loadAssistantPeers(scope) {
+  const rows = await api('/api/conversations?account_only=1');
+  const select = $('#assistant-peer');
+  const current = scope && scope.kind && scope.peer
+    ? `${scope.kind}:${scope.peer}` : select.value;
+  select.replaceChildren(...rows.map((conversation) => {
+    const name = conversation.display_name || conversation.peer_uin || conversation.peer;
+    const option = node('option', `${conversation.kind === 'group' ? '群聊' : '私聊'} · ${name}`);
+    option.value = `${conversation.kind}:${conversation.peer}`;
+    return option;
+  }));
+  if (!rows.length) return;
+  const exists = Array.from(select.options).some((option) => option.value === current);
+  select.value = exists ? current : select.options[0].value;
+}
+
+async function saveAssistantKey() {
+  const key = $('#assistant-key').value.trim();
+  const status = $('#assistant-key-status');
+  if (key.length < 8) {
+    status.textContent = 'Key 不完整，请粘贴完整密钥。';
+    return;
+  }
+  try {
+    const data = await api('/api/assistant/key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key }),
+    });
+    $('#assistant-key').value = '';
+    status.textContent = `已保存 · ${data.model}`;
+    $('#assistant-conn').textContent = '可由手机直接生成';
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+async function generateCandidates(event) {
+  event.preventDefault();
+  const status = $('#assistant-status');
+  const selected = ($('#assistant-peer').value || '').split(':');
+  if (selected.length !== 2 || !selected[1]) {
+    status.textContent = '请先选择会话。';
+    return;
+  }
+  const option = $('#assistant-peer').selectedOptions[0];
+  const payload = {
+    kind: selected[0],
+    peer: selected[1],
+    name: option ? option.textContent : '',
+    date_from: $('#assistant-from').value,
+    date_to: $('#assistant-to').value,
+    persona: $('#assistant-persona').value,
+    relation: $('#assistant-relation').value,
+  };
+  const button = $('#assistant-generate');
+  button.disabled = true;
+  status.textContent = '正在读取范围内消息并生成…';
+  try {
+    await api('/api/assistant/scope', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await api('/api/assistant/generate', { method: 'POST' });
+    renderCandidates(data.candidates || []);
+    status.textContent = `已生成 ${data.candidates.length} 条候选，发送前请自行检查。`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderCandidates(values) {
+  const list = $('#assistant-results');
+  if (!values.length) {
+    list.replaceChildren(node('p', '没有候选', 'empty'));
+    return;
+  }
+  list.replaceChildren(...values.map((text, index) => {
+    const card = node('article', undefined, 'candidate');
+    card.append(node('b', `候选 ${index + 1}`), node('p', text));
+    const copy = node('button', '复制', 'pf-btn ghost');
+    copy.type = 'button';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copy.textContent = '已复制';
+      } catch (_) {
+        copy.textContent = '复制失败';
+      }
+      setTimeout(() => { copy.textContent = '复制'; }, 1500);
+    });
+    card.append(copy);
+    return card;
+  }));
+}
+
 /* ---------- 事件 ---------- */
 function bindEvents() {
   $$('.tab').forEach((tab) => tab.addEventListener('click', () => go(tab.dataset.view)));
@@ -497,6 +630,8 @@ function bindEvents() {
   $('#more').addEventListener('click', () => loadMessages(false));
   $('#refresh-sessions').addEventListener('click', loadSessions);
   $('#refresh-status').addEventListener('click', loadStatus);
+  $('#assistant-key-save').addEventListener('click', saveAssistantKey);
+  $('#assistant-form').addEventListener('submit', generateCandidates);
   $('#search-form').addEventListener('submit', (event) => {
     event.preventDefault();
     clearBlobs();
@@ -532,6 +667,7 @@ function start() {
   setView('sessions');
   loadStatus();
   loadSessions();
+  loadAssistant();
   loadMessages(true);
   setInterval(() => { if (document.visibilityState === 'visible') loadStatus(); }, 5000);
   setInterval(() => { if (document.visibilityState === 'visible') loadSessions(); }, 30000);

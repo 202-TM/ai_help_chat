@@ -15,6 +15,7 @@ from urllib.parse import quote
 import aiohttp
 from aiohttp import web
 
+import assistant
 from importer import seed_contacts
 from media import Media
 from model import normalize_event
@@ -545,6 +546,51 @@ class Archive:
         )
         return web.json_response(result)
 
+    async def assistant_status(self, request):
+        return web.json_response(assistant.public_status(self.root))
+
+    async def assistant_key_api(self, request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('Invalid payload')
+            result = assistant.save_key(
+                self.root,
+                str(body.get('key') or ''),
+                body.get('model'),
+                body.get('base_url'),
+            )
+        except (ValueError, OSError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response(result)
+
+    async def assistant_scope_api(self, request):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError('Invalid payload')
+            result = assistant.save_scope(self.root, body)
+        except (ValueError, OSError) as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        return web.json_response(result)
+
+    async def assistant_generate_api(self, request):
+        try:
+            state = assistant.load_state(self.root)
+            rows, scope = assistant.fetch_rows(self.store, self.config, state)
+            system, user = assistant.build_prompt(rows, scope)
+            loop = asyncio.get_running_loop()
+            content = await loop.run_in_executor(None, assistant.chat, state, system, user)
+            candidates = assistant.parse_candidates(content)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc))
+        except Exception as exc:
+            LOG.warning('assistant generation failed: %s', exc)
+            raise web.HTTPBadGateway(text='model request failed')
+        if not candidates:
+            raise web.HTTPBadRequest(text='model returned no candidates')
+        return web.json_response({'candidates': candidates})
+
     async def conversations_api(self, request):
         try:
             limit = min(max(int(request.query.get('limit', 500)), 1), 2000)
@@ -800,6 +846,10 @@ def make_app(root, config):
     app.router.add_get('/onebot/{source}', archive.websocket)
     app.router.add_get('/', archive.index_page)
     app.router.add_get('/api/status', archive.status)
+    app.router.add_get('/api/assistant/status', archive.assistant_status)
+    app.router.add_post('/api/assistant/key', archive.assistant_key_api)
+    app.router.add_post('/api/assistant/scope', archive.assistant_scope_api)
+    app.router.add_post('/api/assistant/generate', archive.assistant_generate_api)
     app.router.add_get('/api/conversations', archive.conversations_api)
     app.router.add_get('/api/messages', archive.messages_api)
     app.router.add_post('/api/selection', archive.selection_api)

@@ -8,12 +8,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import HyperlinkButton
+from qfluentwidgets import HyperlinkButton, LineEdit
 
-from app import ui_theme as ui
+from app import settings, ui_theme as ui
 from core import personas
 
 _STORE = ("ai_help_chat", "onboarding")
@@ -28,6 +28,21 @@ def mark_seen() -> None:
     store = QSettings(*_STORE)
     store.setValue(_SEEN_KEY, True)
     store.sync()
+
+
+MIN_KEY_LENGTH = 8
+
+
+def save_api_key(text: str) -> tuple[bool, str]:
+    """Validate and persist one API key, same path as the settings dialog."""
+    key = str(text or "").strip()
+    if len(key) < MIN_KEY_LENGTH:
+        return False, "Key 不完整，请粘贴完整的密钥后再保存。"
+    try:
+        settings.save(llm_key_text=key)
+    except Exception as exc:
+        return False, f"保存失败：{exc}"
+    return True, "已保存到本机环境变量，下一步可以直接生成回复。"
 
 
 def _label(text: str, size: int = 14, color: str = ui.TEXT, bold: bool = False) -> QLabel:
@@ -213,12 +228,37 @@ class OnboardingDialog(QDialog):
         )
         self._numbered(layout, [
             ("打开 DeepSeek 控制台", "登录后创建 API Key，复制以 sk- 开头的密钥。"),
-            ("回到本应用打开设置", "点右上角齿轮，进入“设置 > 模型 > 起草 · 语言模型”。"),
-            ("选择 DeepSeek 并粘贴", "来源选 DeepSeek；模型默认 deepseek-flash；粘贴密钥后保存。"),
+            ("粘贴到本页输入框", "直接填在下面的输入框，点“保存 Key”立即生效，不用再进设置页。"),
             ("JEV 可以留空", "JEV/TypeSafe 是可选增强；不填会自动用起草模型做判断。"),
         ])
         link = HyperlinkButton("打开 DeepSeek API Keys", "https://platform.deepseek.com/api_keys", self)
         layout.addWidget(link, 0, Qt.AlignLeft)
+
+        form = _card()
+        box = QVBoxLayout(form)
+        box.setContentsMargins(14, 12, 14, 12)
+        box.setSpacing(8)
+        box.addWidget(_label("把 Key 粘贴到这里，保存后立即生效", 13, ui.TEXT, True))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.keyEdit = LineEdit(form)
+        self.keyEdit.setEchoMode(QLineEdit.Password)
+        self.keyEdit.setPlaceholderText("sk-...")
+        self.keyEdit.setClearButtonEnabled(True)
+        self.keyEdit.setAccessibleName("DeepSeek API Key")
+        row.addWidget(self.keyEdit, 1)
+        self.keySaveButton = ui.make_button("primary", "保存 Key", form)
+        self.keySaveButton.clicked.connect(self._save_key)
+        row.addWidget(self.keySaveButton)
+        box.addLayout(row)
+        self.keyStatus = _label(
+            "当前已配置 Key，粘贴新的可覆盖。" if self._has_key
+            else "Key 只写入本机环境变量，不进入 config.json、聊天记录或日志。",
+            12, ui.MUTED,
+        )
+        box.addWidget(self.keyStatus)
+        layout.addWidget(form)
+
         note = _label(
             "如果使用其他 OpenAI / Anthropic 兼容服务，在设置里选“自定义来源”，填写 Base URL、模型 id 和对应 Key。",
             12, ui.MUTED,
@@ -226,6 +266,17 @@ class OnboardingDialog(QDialog):
         layout.addWidget(note)
         layout.addStretch(1)
         return page
+
+    def _save_key(self) -> None:
+        ok, message = save_api_key(self.keyEdit.text())
+        self.keyStatus.setText(message)
+        self.keyStatus.setStyleSheet(
+            f"QLabel {{ color: {ui.OK if ok else ui.ERR}; font-size: 12px; font-weight: 400; }}"
+        )
+        if ok:
+            self._has_key = settings.has_key()
+            self.keyEdit.clear()
+            self._sync_footer()
 
     def _build_scope(self) -> QWidget:
         page, layout = self._title(

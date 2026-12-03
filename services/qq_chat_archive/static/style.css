@@ -194,7 +194,7 @@ main { padding: 12px; max-width: 1200px; margin: 0 auto; }
 /* 底部导航 */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
-  display: grid; grid-template-columns: repeat(3, 1fr);
+  display: grid; grid-template-columns: repeat(4, 1fr);
   height: calc(var(--tabbar) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
   background: rgba(3, 5, 10, .96);
@@ -363,3 +363,19 @@ main { padding: 12px; max-width: 1200px; margin: 0 auto; }
   .guide-step.enter { animation: none; }
   .guide-track i { transition: none; }
 }
+
+/* 助手：手机与电脑共用同一份 Key、范围和人格 */
+.assistant-form { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+.field .input { width: 100%; }
+.field-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.field-row .field { flex: 1; min-width: 140px; }
+textarea.input { min-height: 64px; resize: vertical; }
+.candidates { display: flex; flex-direction: column; gap: 8px; }
+.candidate {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface);
+}
+.candidate b { width: 100%; font-size: 12px; color: var(--red-soft); }
+.candidate p { flex: 1; min-width: 180px; font-size: 14px; color: var(--text-soft); }

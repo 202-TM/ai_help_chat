@@ -208,6 +208,24 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.headers.get('Location'), '/#token=test-ui')
             self.assertIsNone(r.headers.get('Set-Cookie'))
 
+    async def test_assistant_endpoints_share_state(self):
+        headers={'Authorization':'Bearer test-ui','Content-Type':'application/json'}
+        async with self.client.get(self.url+'/api/assistant/status', headers=headers) as r:
+            self.assertEqual(r.status, 200)
+            data = await r.json()
+            self.assertFalse(data['has_key'])
+            self.assertTrue(data['personas'])
+        async with self.client.post(self.url+'/api/assistant/key',
+                json={'key':'sk-test-123456789'}, headers=headers) as r:
+            self.assertEqual(r.status, 200)
+            self.assertTrue((await r.json())['has_key'])
+        async with self.client.post(self.url+'/api/assistant/scope',
+                json={'kind':'private','peer':'20002','persona':'warm'}, headers=headers) as r:
+            self.assertEqual(r.status, 200)
+            self.assertEqual((await r.json())['scope']['persona'], 'warm')
+        async with self.client.post(self.url+'/api/assistant/generate', headers=headers) as r:
+            self.assertEqual(r.status, 400)
+
     async def test_static_assets_are_public(self):
         async with self.client.get(self.url+'/static/index.html') as r:
             self.assertEqual(r.status, 200)

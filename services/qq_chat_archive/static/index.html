@@ -36,6 +36,7 @@
   <nav class="tabbar" aria-label="主导航">
     <button class="tab" type="button" data-view="sessions" aria-current="page">会话</button>
     <button class="tab" type="button" data-view="search">搜索</button>
+    <button class="tab" type="button" data-view="assistant">助手</button>
     <button class="tab" type="button" data-view="status">状态</button>
   </nav>
 
@@ -76,6 +77,44 @@
       </div>
     </section>
 
+    <section id="view-assistant" class="view" aria-labelledby="assistant-heading" hidden>
+      <div class="pane">
+        <div class="pane-head">
+          <h2 id="assistant-heading" tabindex="-1">回复助手</h2>
+          <span id="assistant-conn" class="muted small"></span>
+        </div>
+        <form id="assistant-form" class="assistant-form">
+          <label class="field">
+            <span>DeepSeek API Key</span>
+            <input id="assistant-key" class="input" type="password" placeholder="sk-..." autocomplete="off">
+          </label>
+          <div class="field-row">
+            <button id="assistant-key-save" class="pf-btn secondary" type="button">保存 Key</button>
+            <span id="assistant-key-status" class="muted small">Key 只保存在本机服务，不写进聊天记录。</span>
+          </div>
+          <label class="field">
+            <span>会话</span>
+            <select id="assistant-peer" class="input"></select>
+          </label>
+          <div class="field-row">
+            <label class="field"><span>开始日期</span><input id="assistant-from" class="input" type="date"></label>
+            <label class="field"><span>结束日期</span><input id="assistant-to" class="input" type="date"></label>
+          </div>
+          <label class="field">
+            <span>对话人格</span>
+            <select id="assistant-persona" class="input"></select>
+          </label>
+          <label class="field">
+            <span>关系 / 背景（可选）</span>
+            <textarea id="assistant-relation" class="input" rows="2" placeholder="例如：同事，平时说话简洁"></textarea>
+          </label>
+          <p id="assistant-status" class="muted small"></p>
+          <button id="assistant-generate" class="pf-btn primary" type="submit">生成 3 条候选</button>
+        </form>
+        <div id="assistant-results" class="candidates" role="log" aria-live="polite"></div>
+      </div>
+    </section>
+
     <section id="view-status" class="view" aria-labelledby="status-heading" hidden>
       <div class="pane">
         <div class="pane-head">
@@ -110,38 +149,38 @@
     <div id="guide-body" class="guide-body">
       <section class="guide-step" data-step="0">
         <p class="guide-kicker">先知道边界</p>
-        <h3>手机端负责看，生成在电脑端</h3>
-        <p>这里用于浏览、搜索和查看已归档的微信 / QQ 聊天。DeepSeek Key、人格和回复生成都在 PC 应用里完成。</p>
+        <h3>手机也能配置和生成</h3>
+        <p>这里可以浏览、搜索已归档聊天，也可以在「助手」页填 Key、选会话与日期、选人格，直接生成 3 条候选。</p>
         <div class="guide-flow">
-          <span>电脑端配置 Key</span>
+          <span>填写 Key</span>
           <span>选择会话与日期</span>
-          <span>电脑端生成候选</span>
-          <span>手机端浏览归档</span>
+          <span>选择人格</span>
+          <span>生成并复制</span>
         </div>
-        <p class="guide-note">手机页面不会自动读取其他会话，也不会把聊天内容发给模型。</p>
+        <p class="guide-note">手机只读取你选中会话和日期范围内的记录，不会预读其他会话正文。</p>
       </section>
 
       <section class="guide-step" data-step="1" hidden>
-        <p class="guide-kicker">第 1 步 · 只在 PC 端配置</p>
+        <p class="guide-kicker">第 1 步 · 模型</p>
         <h3>填 DeepSeek API Key</h3>
         <ol class="guide-list">
           <li>打开 DeepSeek 控制台，创建以 <code>sk-</code> 开头的 API Key。</li>
-          <li>回到 PC 应用，点右上角齿轮进入「设置 → 模型 → 起草 · 语言模型」。</li>
-          <li>来源选 DeepSeek，粘贴 Key 后保存。</li>
+          <li>回到本页「助手」标签，把 Key 粘贴到输入框。</li>
+          <li>点「保存 Key」，手机端即可直接生成候选。</li>
           <li>JEV 可以留空，程序会自动复用起草模型做判断。</li>
         </ol>
         <a class="pf-btn secondary guide-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">打开 DeepSeek API Keys</a>
-        <p class="guide-note">Key 只写入电脑的用户环境变量，不写进 config.json，也不会通过手机页面传输。</p>
+        <p class="guide-note">Key 只保存在本机归档服务的数据目录，不会出现在聊天记录或页面源码里。</p>
       </section>
 
       <section class="guide-step" data-step="2" hidden>
         <p class="guide-kicker">第 2 步 · 严格范围</p>
         <h3>只拉取选中的联系人或群</h3>
         <ol class="guide-list">
-          <li>在 PC 首页搜索备注、昵称、拼音、QQ 号或群名。</li>
-          <li>选中一个联系人或群，设置起止日期。</li>
-          <li>点「拉取所选会话」后才读取该范围内的记录。</li>
-          <li>切换会话或日期会清空上一位会话的缓存。</li>
+          <li>在「助手」页的会话下拉里选择联系人或群。</li>
+          <li>设置开始和结束日期，结束日期包含当天。</li>
+          <li>点「生成 3 条候选」后才读取该范围内的记录。</li>
+          <li>换会话或日期不会把上一段聊天混进来。</li>
         </ol>
         <p class="guide-note">日期按北京时间自然日计算，结束日期包含当天；开始日期不能晚于结束日期。</p>
       </section>
@@ -160,16 +199,16 @@
           <article class="persona-card"><b>恋爱暧昧</b><span>仅用于明确恋爱或暧昧关系，真诚不越界。</span></article>
           <article class="persona-card"><b>正式得体</b><span>适合长辈、老师、上级和正式工作场景。</span></article>
         </div>
-        <p class="guide-note">在 PC 首页点「编辑设定」，选择人格并填写关系、背景和口吻后保存。</p>
+        <p class="guide-note">在「助手」页选择人格并填写关系、背景；这些设置会保存在本机服务，下次打开仍然有效。</p>
       </section>
 
       <section class="guide-step" data-step="4" hidden>
         <p class="guide-kicker">第 4 步 · 生成与浏览</p>
-        <h3>电脑生成，手机查看</h3>
+        <h3>任一端生成，发送前确认</h3>
         <ol class="guide-list">
-          <li>电脑端点「立即生成建议」，得到 3 条候选。</li>
-          <li>选一条「填入」输入框，自己检查后再发送。</li>
-          <li>手机端只用于浏览、搜索和查看图片，不会自动生成回复。</li>
+          <li>手机或电脑都可以点「生成」得到 3 条候选。</li>
+          <li>手机端点「复制」，粘贴到自己检查后再发送。</li>
+          <li>应用不会自动发送，也不会碰转账或红包。</li>
           <li>以后点顶部问号，可随时重新打开本指引。</li>
         </ol>
         <div class="guide-callout">
