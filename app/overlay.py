@@ -929,6 +929,9 @@ class Overlay:
         box.addWidget(self._hint(
             "TypeSafe 的 key（可选；不填则用起草 API 判断）。" if kind == "jev"
             else "上面选哪家就填哪家的 key；换来源或改 Base URL 后需要重新填写。"))
+        if kind == "draft":
+            box.addWidget(self._hint(
+                "电脑没有单独配置时，会自动复用手机归档页保存的 Key（同一份 assistant.json）。"))
         model_label = _tlabel("模型", 13)
         box.addWidget(model_label)
         row = QHBoxLayout()
@@ -1001,7 +1004,13 @@ class Overlay:
             any_key = settings.has_llm_key() if group.kind == "draft" else bool(settings.jev_key())
             state = provider_state.key_state(provider, owner, bool(raw_key), any_key)
             configured, mismatch = state["configured"], state["mismatch"]
-            bind(group.keyState, "需重填" if mismatch else ("已配置" if configured else "未配置"))
+            state_text = "需重填" if mismatch else ("已配置" if configured else "未配置")
+            if configured and group.kind == "draft" and settings.key_source() == "shared":
+                state_text = "已配置 · 手机同步"
+            bind(group.keyState, state_text)
+            group.keyState.setToolTip(
+                "来自手机归档页保存的 Key，电脑本机配置后会优先使用本机 Key。"
+                if state_text.endswith("手机同步") else "")
             if mismatch:
                 bind(group.keyEdit, "换来源或地址后请重新填写密钥", "setPlaceholderText")
             elif configured:

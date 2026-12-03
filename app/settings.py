@@ -18,7 +18,7 @@ import threading
 
 from core import personas
 from core.providers import CUSTOM, DRAFT_PROVIDERS, JEV_ENV, JEV_PROVIDERS, LEGACY, LLM_ENV
-from app import chatapps
+from app import chatapps, shared_state
 
 _ROOT = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
          else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -189,6 +189,22 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
                 row = scoped.get(title)
     if not isinstance(row, dict):
         row = {}
+    if not row:
+        # 手机端只保存了一个「当前会话」的设定；电脑端没有单独配置时沿用它，
+        # 一旦本机保存过（或清空过）就完全以本机为准。
+        shared = shared_state.scope_for_profile(pkey)
+        if shared:
+            shared_rel = str(shared.get("relation") or "").strip()
+            known_rel = shared_rel if shared_rel in RELATION_TYPES else ""
+            return {
+                "relation": known_rel,
+                "background": "" if known_rel else shared_rel,
+                "my_tone": "",
+                "stats_note": "",
+                "persona": personas.normalize(shared.get("persona")),
+                "rev": 0,
+                "_shared": True,
+            }
     rev = int(row.get("rev") or 0) if isinstance(row.get("rev"), int) else 0
     if row.get("_deleted"):
         return {
@@ -486,8 +502,13 @@ def key_fingerprint(value: str) -> str:
 
 def llm_key_for(provider: str, base_url: str | None = None) -> str:
     """只有 key 明确属于该来源时才返回，绝不拿旧来源的 key 打新来源。"""
-    if key_owner() != provider:
-        return ""
+    owner = key_owner()
+    if owner != provider:
+        # 电脑端没有单独配来源时，复用手机归档页保存的 DeepSeek Key；
+        # 本机显式配过其它来源就不跨来源借用。
+        if owner:
+            return ""
+        return shared_state.key_for_provider(provider, base_url)
     if provider in CUSTOM:
         current = (base_url if base_url is not None
                    else (draft_base_url() if draft_provider() == provider else ""))
@@ -504,6 +525,13 @@ def llm_key_for(provider: str, base_url: str | None = None) -> str:
     if legacy and provider == _DEFAULT_DRAFT:
         return _read_env(legacy)
     return ""
+
+def key_source() -> str:
+    """当前可用 key 来自本机还是手机归档页；界面只显示来源，不显示密钥。"""
+    provider = draft_provider()
+    if not llm_key_for(provider, draft_base_url()):
+        return ""
+    return "pc" if key_owner() == provider else "shared"
 
 def has_llm_key_for(provider: str) -> bool:
     return bool(llm_key_for(provider))

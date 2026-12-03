@@ -226,6 +226,7 @@ class OnboardingDialog(QDialog):
             "配置 DeepSeek API Key",
             "只需要一把起草 Key，判断会默认复用同一来源。",
         )
+        layout.setSpacing(8)
         self._numbered(layout, [
             ("打开 DeepSeek 控制台", "登录后创建 API Key，复制以 sk- 开头的密钥。"),
             ("粘贴到本页输入框", "直接填在下面的输入框，点“保存 Key”立即生效，不用再进设置页。"),
@@ -264,6 +265,10 @@ class OnboardingDialog(QDialog):
             12, ui.MUTED,
         )
         layout.addWidget(note)
+        layout.addWidget(_label(
+            "也可以先在手机归档页保存 Key，电脑会自动复用。",
+            12, ui.MUTED,
+        ))
         layout.addStretch(1)
         return page
 
@@ -340,7 +345,7 @@ class OnboardingDialog(QDialog):
         self._numbered(layout, [
             ("点“立即生成建议”", "根据当前会话最近上下文和人格，生成 3 条不同长短的候选。"),
             ("选一条填入", "点“填入”只写入聊天输入框或复制到剪贴板，发送前请自己检查。"),
-            ("手机端只浏览归档", "手机浏览器用于查看、搜索已归档聊天；API Key、人格和生成都在 PC 端完成。"),
+            ("手机端也能直接生成", "手机和电脑连同一个局域网后，手机归档页同样可以保存 Key、选择范围和人格并生成候选。"),
             ("需要时随时重开", "以后点标题栏问号，或在设置页点“重新查看操作指南”。"),
         ])
         callout = _card()
@@ -350,7 +355,9 @@ class OnboardingDialog(QDialog):
         box.addWidget(_label("手机访问提示", 13, ui.TEXT, True))
         box.addWidget(_label(
             "在归档服务的 config.json 中设置 lan_access=true，重启服务后，"
-            "让手机和电脑连同一个 Wi-Fi，打开 http://电脑局域网IP:6296/?token=页面令牌。"
+            "让手机和电脑连同一个 Wi-Fi。\n"
+            "打开 http://电脑局域网IP:6296/?token=页面令牌\n"
+            "手机保存的 Key、范围和人格会与电脑共用；电脑本机单独配置 Key 时以电脑为准。"
             "只在可信网络临时开启。",
             12, ui.MUTED,
         ))
