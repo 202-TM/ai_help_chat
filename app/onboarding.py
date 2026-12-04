@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -17,6 +19,7 @@ from app import settings, ui_theme as ui
 from app import activity, i18n
 from app.i18n import LANGUAGES
 from core import personas
+from app.wechat_key_extract import discover_wechat_keys
 
 _STORE = ("ai_help_chat", "onboarding")
 _SEEN_KEY = "guide_seen_v2"
@@ -240,68 +243,76 @@ class OnboardingDialog(QDialog):
         page, layout = self._title(
             "第 1 步 · 微信",
             "一键接入微信会话",
-            "微信会话列表由 Moect 生成；首次使用只需保持微信登录并点击一次“连接微信”。",
+            "首次使用保持微信登录，点击一次“连接微信”即可自动提取本机密钥，无需安装 Moect。",
         )
         self._numbered(layout, [
             ("保持电脑微信登录", "请先登录 Windows 微信 4.x，再继续下一步。"),
-            ("点击“启动 Moect”", "未安装会先打开官方下载页；已安装会自动启动 Moect。"),
-            ("在 Moect 点“连接微信”", "Moect 会生成本机读取凭据，这是微信会话自动载入的唯一前置步骤。"),
-            ("回来点“我已连接”", "程序自动检测 Moect 缓存并刷新微信列表，无需手动选路径。"),
+            ("点击“连接微信”", "程序只读扫描微信进程并校验密钥，不写微信进程、不发送数据。"),
+            ("等待列表刷新", "密钥会缓存到本机，微信会话列表随后自动载入。"),
         ])
-        link = HyperlinkButton("下载 Moect 1.4.0 安装包", "https://github.com/mofan6/Moect/releases/download/v1.4.0/Moect-1.4.0-Setup-x64.exe", self)
-        layout.addWidget(link, 0, Qt.AlignLeft)
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.moectButton = ui.make_button("secondary", "启动 Moect", self)
-        self.moectButton.clicked.connect(self._launch_moect)
-        row.addWidget(self.moectButton)
-        self.wechatCheckButton = ui.make_button("primary", "我已连接", self)
+        self.wechatCheckButton = ui.make_button("primary", "连接微信", self)
         self.wechatCheckButton.clicked.connect(self._check_wechat_connected)
         row.addWidget(self.wechatCheckButton)
         layout.addLayout(row)
-        self.wechatStatus = _label("当前未检测到 Moect 微信密钥缓存。", 12, ui.MUTED)
+        self.wechatStatus = _label("点击“连接微信”自动完成本机密钥提取。", 12, ui.MUTED)
         layout.addWidget(self.wechatStatus)
         layout.addStretch(1)
         return page
 
-    def _launch_moect(self) -> None:
-        import os
-        import subprocess
-        from pathlib import Path
+    def _check_wechat_connected(self) -> None:
+        self.wechatCheckButton.setEnabled(False)
+        self.wechatStatus.setText("正在从微信进程提取并校验密钥…")
+        self.wechatStatus.setStyleSheet(
+            f"QLabel {{ color: {ui.TEXT_SOFT}; font-size: 12px; font-weight: 400; }}"
+        )
+        from PySide6.QtCore import QThreadPool, QRunnable
 
-        candidates = [
-            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Moect" / "Moect.exe",
-            Path(os.environ.get("ProgramFiles", "")) / "Moect" / "Moect.exe",
-        ]
-        exe = next((p for p in candidates if p.is_file()), None)
-        if exe is None:
-            import webbrowser
-            webbrowser.open(
-                "https://github.com/mofan6/Moect/releases/download/v1.4.0/"
-                "Moect-1.4.0-Setup-x64.exe"
-            )
-            self.wechatStatus.setText("未找到 Moect，已直接开始下载安装包。安装完成后点“启动 Moect”。")
+        dialog = self
+
+        class _DiscoveryRunnable(QRunnable):
+            def run(self):
+                try:
+                    result = discover_wechat_keys()
+                except Exception as exc:
+                    class _Failed:
+                        ok = False
+                        reason = f"密钥提取失败：{exc}"
+                        keys = None
+                        account = ""
+                    result = _Failed()
+                dialog._on_wechat_discovery(result)
+
+        QThreadPool.globalInstance().start(_DiscoveryRunnable())
+
+    def _on_wechat_discovery(self, result) -> None:
+        from pathlib import Path
+        import json
+
+        if not result.ok:
+            reason = getattr(result, "reason", "") or "未提取到可用密钥"
+            self.wechatCheckButton.setEnabled(True)
+            self.wechatStatus.setText(reason)
             self.wechatStatus.setStyleSheet(
                 f"QLabel {{ color: {ui.WARN}; font-size: 12px; font-weight: 400; }}"
             )
             return
-        subprocess.Popen([str(exe)], cwd=str(exe.parent), creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
-        self.wechatStatus.setText("Moect 已启动。请登录电脑微信，然后点“连接微信”。")
-        self.wechatStatus.setStyleSheet(
-            f"QLabel {{ color: {ui.TEXT_SOFT}; font-size: 12px; font-weight: 400; }}"
+        archive_root = Path(os.environ.get("LOCALAPPDATA", "")) / "Moect" / "archives" / result.account
+        archive_root.mkdir(parents=True, exist_ok=True)
+        (archive_root / "keys.json").write_text(
+            json.dumps(result.keys, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-
-    def _check_wechat_connected(self) -> None:
-        if self._on_wechat_connected is None:
-            return
-        connected = bool(self._on_wechat_connected())
+        connected = bool(self._on_wechat_connected()) if self._on_wechat_connected else False
+        self.wechatCheckButton.setEnabled(True)
         self.wechatStatus.setText(
-            "已检测到 Moect 微信密钥，微信列表正在载入。" if connected
-            else "尚未检测到密钥。请确认微信已登录，并在 Moect 点“连接微信”。"
+            "微信密钥已保存，会话列表正在载入。" if connected
+            else "微信密钥已保存，但会话列表刷新失败。"
         )
         self.wechatStatus.setStyleSheet(
             f"QLabel {{ color: {ui.OK if connected else ui.WARN}; font-size: 12px; font-weight: 400; }}"
         )
+        activity.log("微信", "本机密钥提取成功并已缓存", level="success")
 
     def _build_api_key(self) -> QWidget:
         page, layout = self._title(

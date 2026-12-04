@@ -12,17 +12,13 @@ only. Nothing is written to the WeChat process or its files.
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import hmac
 import os
 from pathlib import Path
 import re
 import subprocess
-import time
 
 from app.wechat_moect import _MAC_OFFSET, _PAGE_SIZE, compute_sqlcipher_page_mac, derive_sqlcipher_mac_key
-
-_PBKDF2_ITERATIONS = 256_000
 # 4.0.x keeps the raw key as an ASCII ``x'<key><salt>'`` string.
 _KEY_ROW_RE = re.compile(rb"x'[0-9a-fA-F]{64}[0-9a-fA-F]{32}'")
 # 4.1.x+ (incl. 4.2) stores the key XOR-masked; the only stable landmark is the
