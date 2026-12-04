@@ -12,6 +12,7 @@ hiddenimports = [
     "app.worker", "app.capture", "app.ocr", "app.fill", "app.overlay", "app.settings",
     "app.version", "app.update", "app.debugwin", "app.qq_group", "app.wechat_moect",
     "app.ui_theme", "app.onboarding",
+    "app.wechat_key_extract",
     "services.qq_chat_archive.scope",
     "core.engine", "core.draft", "core.fast_strategy", "core.questions",
     "core.providers", "core.llm", "core.privacy",
