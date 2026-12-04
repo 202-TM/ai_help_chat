@@ -7,7 +7,7 @@ from datetime import datetime
 from math import isfinite
 from types import SimpleNamespace
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QDate, QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QListWidgetItem, QPushButton, QSizeGrip, QSizePolicy,
@@ -21,9 +21,7 @@ from qfluentwidgets import (
 )
 
 from app import activity, i18n, provider_state, settings, ui_theme as ui
-from app.capture import find_conversation_hwnd
 from app.chatapps import ARCHIVED_GROUP_CHAT, is_archived_chat, is_archived_group, is_wechat_archived
-from app.fill import fill as fill_window
 from app.qq_group import QQGroupPane
 from app.version import VERSION
 from core import llm, personas, providers
@@ -276,8 +274,9 @@ class _ReplyCard(_Surface):
         box.addWidget(self.text)
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        self.fillButton = bind(ui.make_button("primary" if recommended else "secondary", "", self), "填入")
-        bind(self.fillButton, lambda: T("填入 {reply}").format(reply=title()), "setAccessibleName")
+        self.fillButton = bind(ui.make_button("primary" if recommended else "secondary", "", self),
+                               lambda: T("复制") if is_archived_chat(owner._shown) else T("填入"))
+        bind(self.fillButton, lambda: (T("复制") if is_archived_chat(owner._shown) else T("填入")) + " " + title(), "setAccessibleName")
         self.fillButton.clicked.connect(lambda: owner._fill(index))
         bottom.addWidget(self.fillButton)
         box.addLayout(bottom)
@@ -693,6 +692,7 @@ class Overlay:
         self.qqGroup.conversations_listed.connect(self._on_archive_conversations)
         self.qqGroup.catalog_updated.connect(self._on_catalog_updated)
         self.qqGroup.conversation_synced.connect(self._on_archive_synced)
+        self.qqGroup.reply_settings_changed.connect(lambda title: self.on_persona_changed and self.on_persona_changed(title))
         self.qqGroup.fetch_finished.connect(self._on_archive_fetch_finished)
         self.qqGroup.load_failed.connect(self._on_archive_load_failed)
         body.addWidget(self.qqGroup)
@@ -1447,6 +1447,10 @@ class Overlay:
             has_key=settings.has_key(),
             on_preferences_saved=self._on_onboarding_preferences,
             on_wechat_connected=self._rescan_wechat_after_connect,
+            list_conversations=lambda platform, query: self.qqGroup.search_conversations(query, limit=80, platform=platform),
+            source_status=self._onboarding_source_status,
+            recheck_sources=self._onboarding_recheck_sources,
+            apply_session=self._apply_onboarding_session,
         )
         dialog.setAttribute(Qt.WA_DeleteOnClose, True)
         dialog.finished.connect(lambda _code: setattr(self, "_onboarding_dialog", None))
@@ -1455,12 +1459,75 @@ class Overlay:
         dialog.raise_()
         dialog.activateWindow()
 
+    def _onboarding_source_status(self):
+        counts = {platform: sum(1 for row in self.qqGroup._meta_by_title.values()
+                               if row.get("platform", "qq") == platform)
+                  for platform in ("qq", "wechat")}
+        return {"wechat": self.qqGroup.moect.configured,
+                "qq": bool(self.qqGroup.archive_base or (self.qqGroup.account and self.qqGroup.archive_db_path.is_file())),
+                "qq_live": self.qqGroup.archive_source_online,
+                "qq_window": os.name == 'nt',
+                "qq_service": self.qqGroup.archive_online,
+                "qq_count": counts["qq"], "wechat_count": counts["wechat"]}
+
+    def _onboarding_recheck_sources(self):
+        self.qqGroup.force_refresh_catalog()
+        if self.qqGroup.archive_base:
+            self.qqGroup._http(self.qqGroup.archive_base + "/health", self.qqGroup.archive_token,
+                               self.qqGroup._on_archive_health)
+
+    def _apply_onboarding_session(self, payload, *, persist=True):
+        title = payload.get("title")
+        was_current = getattr(self, "_shown", None) == title
+        key = self.qqGroup.profile_key_for(title)
+        if not key or key != payload.get("profile_key"):
+            raise ValueError("所选会话已变化，请刷新列表后重新确认。")
+        from services.qq_chat_archive.scope import date_bounds
+        date_bounds(payload.get("date_from"), payload.get("date_to"))
+        if persist:
+            settings.save_profile(title, payload.get("background", ""), persona=payload.get("persona"), profile_key=key)
+            settings.save_session_reply(key, "auto" if payload.get("auto") else "manual", payload.get("context", settings.context()))
+            settings.save_startup_session(payload)
+            changed = getattr(self, "on_persona_changed", None)
+            if callable(changed):
+                changed(title)
+        self._back_home()
+        self.platformFilter.setCurrentIndex(1 if key.startswith("qq:") else 2)
+        self.select_manual_chat(title)
+        if was_current:
+            self.qqGroup.set_active_chat(title)
+            self._refresh_persona_ui()
+        self.qqGroup.listenCheck.setChecked(bool(payload.get("listen")))
+        self.qqGroup.dateFrom.setDate(QDate.fromString(payload["date_from"], "yyyy-MM-dd"))
+        self.qqGroup.dateTo.setDate(QDate.fromString(payload["date_to"], "yyyy-MM-dd"))
+        self.qqGroup.pull_selected()
+        self._setup_restore_done = True
+        self.set_status("配置已应用，正在按确认范围载入会话；新消息与读取进度会显示在这里。", "busy")
+        return True
+
+    def _restore_onboarding_session(self):
+        if getattr(self, "_setup_restore_done", False) or self._shown:
+            return
+        saved = settings.startup_session()
+        if not saved.get("restore") or not saved.get("profile_key"):
+            return
+        for title in self.qqGroup._meta_by_title:
+            if self.qqGroup.profile_key_for(title) == saved["profile_key"]:
+                try:
+                    self._apply_onboarding_session({**saved, "title": title}, persist=False)
+                except (ValueError, OSError):
+                    self._setup_restore_done = True
+                    self.set_status("上次会话配置暂不可恢复，可在操作指引中重新确认。", "warning")
+                return
+
     def _rescan_wechat_after_connect(self):
         if self.qqGroup.rescan_wechat_source():
             self.catalogProgressBar.show()
             self.set_status("已检测到 Moect 微信密钥，正在重新载入会话列表", "success")
+            return True
         else:
             self.set_status("尚未检测到 Moect 微信密钥，请确认微信登录后点击“连接微信”", "warning")
+            return False
 
     def maybe_show_onboarding(self) -> bool:
         """首次启动自动打开一次，返回是否打开了指引。"""
@@ -1563,6 +1630,9 @@ class Overlay:
             self.on_archive_load_failed(title, reason)
 
     def _on_catalog_updated(self, total: int):
+        self._restore_onboarding_session()
+        if self._onboarding_dialog is not None and self._onboarding_dialog.isVisible():
+            self._onboarding_dialog._load_scope_options()
         self.catalogProgressBar.hide()
         if total > 0 and T("搜索缓存会话") == "搜索缓存会话":
             self.searchEdit.setPlaceholderText(f"搜索已缓存的 {total} 个微信/QQ会话（备注/昵称/拼音/群号）")
@@ -1914,31 +1984,8 @@ class Overlay:
                 if target and not candidate.startswith(f"@{target}"):
                     candidate = f"@{target} " + candidate
             self.app.clipboard().setText(candidate)
-            conversation_name = self.qqGroup.display_name_for(self._shown)
-            window_candidates = [conversation_name] if conversation_name else []
-            clean_name = self.qqGroup.match_window_title(f"{conversation_name} · QQ 群聊(0)")
-            if clean_name and clean_name not in window_candidates:
-                window_candidates.insert(0, clean_name)
-            app_candidates = ["微信", "WeChat"] if is_wechat_archived(self._shown) else ["QQ"]
-            for match_name in window_candidates:
-                hwnd = find_conversation_hwnd(match_name)
-                if hwnd:
-                    break
-            if not hwnd:
-                for base in app_candidates:
-                    hwnd = find_conversation_hwnd(base)
-                    if hwnd:
-                        break
-            if hwnd:
-                try:
-                    self.app.clipboard().setText(candidate)
-                    fill_window(hwnd, (0, 0, 0, 0), candidate)
-                    self.set_status("已填入匹配的聊天窗口，请确认内容后发送。", "success")
-                    return
-                except Exception as exc:
-                    self.log(f"[填入失败] {type(exc).__name__}: {exc}")
             app_label = "微信" if is_wechat_archived(self._shown) else "QQ"
-            self.set_status(f"已复制到剪贴板，切到{app_label}直接 Ctrl+V 粘贴发送。", "success")
+            self.set_status(f"已复制回复，请在{app_label}确认联系人后粘贴，发送由你确认。", "success")
             return
         self.app.clipboard().setText(candidate)
         try:

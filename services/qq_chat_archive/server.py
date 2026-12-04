@@ -19,7 +19,7 @@ import assistant
 from importer import seed_contacts, seed_conversations
 from media import Media
 from model import normalize_event
-from scope import event_in_scope, selected_scope
+from scope import event_in_scope, selected_scope, scope_time_allowed
 from store import Store
 
 LOG = logging.getLogger('archive')
@@ -152,6 +152,9 @@ class Archive:
             # revisions are stale.
             if client and revision < self._selection_revisions.get(client, -1):
                 raise web.HTTPConflict(text='stale selection')
+            if client and revision == self._selection_revisions.get(client):
+                # An acknowledgement retry must not reset the live listening cursor.
+                return web.json_response({'ok': True})
         except (ValueError, TypeError, OverflowError):
             raise web.HTTPBadRequest(text='invalid selection or date range')
         self.selection = scope
@@ -372,6 +375,17 @@ class Archive:
                 LOG.exception('Unexpected error in raw_worker')
                 await asyncio.sleep(0.5)
 
+    def _media_scope(self):
+        scope = self.selection
+        if not scope:
+            return ' AND 0', []
+        intervals = '(m.ts>=? AND m.ts<?)'
+        args = [str(self.config['account']), scope['kind'], scope['peer'], scope['start_ts'], scope['end_ts']]
+        if scope.get('listen_from') is not None:
+            intervals += ' OR (m.ts>=? AND m.ts<?)'
+            args.extend((scope['listen_from'], int(time.time()) + 6))
+        return ' AND m.account=? AND m.kind=? AND m.peer=? AND (' + intervals + ')', args
+
     async def image_worker(self):
         while True:
             try:
@@ -380,9 +394,7 @@ class Archive:
                     if not self.selection:
                         await asyncio.sleep(1)
                         continue
-                    scope_sql = ' AND m.kind=? AND m.peer=? AND m.ts>=? AND m.ts<?'
-                    scope_params = [self.selection['kind'], self.selection['peer'],
-                                    self.selection['start_ts'], self.selection['end_ts']]
+                    scope_sql, scope_params = self._media_scope()
                 row = self.store.db.execute(
                     '''SELECT a.*,m.has_live FROM attachments a INDEXED BY attachment_schedule JOIN messages m ON m.id=a.message_id
                        WHERE a.state IN ('pending','retry') AND a.retry_at<=?''' + scope_sql +
@@ -581,7 +593,7 @@ class Archive:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError('Invalid payload')
-            result = assistant.save_scope(self.root, body)
+            result = assistant.save_scope(self.root, {**body, 'platform': 'qq', 'account': str(self.config['account'])})
         except (ValueError, OSError) as exc:
             raise web.HTTPBadRequest(text=str(exc))
         return web.json_response(result)
@@ -722,6 +734,18 @@ class Archive:
             if request.query.get('sync_live') in ('1', 'true') and kind and peer:
                 await self.sync_peer_once(kind, peer)
             account = str(self.config['account']) if request.query.get('account_only', '1') in ('1', 'true') else None
+            after_ts = int(request.query['after_ts']) if 'after_ts' in request.query else None
+            end_ts = int(request.query['end_ts']) if 'end_ts' in request.query else None
+            if scope:
+                account = str(self.config['account'])
+                if request.query.get('live') == '1':
+                    if scope.get('listen_from') is None:
+                        raise web.HTTPForbidden(text='listening is paused')
+                    after_ts = max(scope['listen_from'], after_ts or scope['listen_from'])
+                    end_ts = min(int(time.time()) + 1, end_ts or int(time.time()) + 1)
+                else:
+                    after_ts = max(scope['start_ts'], after_ts) if after_ts is not None else scope['start_ts']
+                    end_ts = min(scope['end_ts'], end_ts) if end_ts is not None else scope['end_ts']
             result = await self.read(
                 'messages',
                 kind=kind,
@@ -730,8 +754,8 @@ class Archive:
                 before=request.query.get('before'),
                 limit=int(request.query.get('limit', 60)),
                 account=account,
-                after_ts=scope['start_ts'] if scope else None,
-                end_ts=scope['end_ts'] if scope else None,
+                after_ts=after_ts,
+                end_ts=end_ts,
             )
         except (ValueError, sqlite3.Error):
             raise web.HTTPBadRequest(text='invalid search request')
@@ -750,7 +774,7 @@ class Archive:
         if not row or not row[0]:
             raise web.HTTPNotFound()
         if self.selected_only and (not self.selection or row[1] != self.selection['kind'] or row[2] != self.selection['peer']
-                                   or not self.selection['start_ts'] <= row[3] < self.selection['end_ts']):
+                                   or not scope_time_allowed(self.selection, row[3])):
             raise web.HTTPNotFound()
         path = (self.root / row[0]).resolve()
         base = self.root / 'data' / 'images'
@@ -763,12 +787,12 @@ class Archive:
             scope = self.selection
             if not scope:
                 raise web.HTTPForbidden(text='select a conversation and date range first')
+            scope_sql, scope_params = self._media_scope()
             self.store.db.execute(
                 """UPDATE attachments SET state='pending',attempts=0,retry_at=0
                    WHERE state IN ('missing','retry') AND message_id IN (
-                       SELECT id FROM messages WHERE kind=? AND peer=? AND ts>=? AND ts<?
-                   )""",
-                (scope['kind'], scope['peer'], scope['start_ts'], scope['end_ts']),
+                       SELECT m.id FROM messages m WHERE 1=1""" + scope_sql + ')',
+                scope_params,
             )
         else:
             self.store.db.execute("UPDATE attachments SET state='pending',attempts=0,retry_at=0 WHERE state IN ('missing','retry')")

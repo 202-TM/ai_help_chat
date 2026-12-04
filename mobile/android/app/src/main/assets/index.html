@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>星音 · 聊天助手</title><link rel="stylesheet" href="style.css"><script src="personas.js" defer></script><script src="providers.js" defer></script><script src="app.js" defer></script></head>
+<body>
+<header><div><p class="eyebrow">星音 / 随身军师</p><h1>下一句，从容一点。</h1></div><button id="sound" class="icon" aria-label="切换按钮音效" aria-pressed="true">♪</button></header>
+<nav aria-label="主导航"><button class="secondary" data-view="sessions" aria-current="page">会话与回复</button><button class="ghost" data-view="settings">接入与设置</button></nav>
+<main>
+<p id="connection" class="notice" role="status">正在连接本机接收服务…</p>
+<section id="guide" aria-labelledby="guide-title" hidden>
+<p class="eyebrow">首次使用 · 直接配置</p><h2 id="guide-title">装好后，配置完就能用</h2>
+<p id="guide-progress" class="notice" aria-live="polite"></p>
+<div id="guide-permission" class="guide-stage"><p class="muted">在下方直接打开系统授权，返回这里会自动检查接收服务是否已连接。</p></div>
+<div id="guide-model" class="guide-stage" hidden><p class="muted">获取密钥后回到原位置填写；已有密钥会保留，无需重填。</p></div>
+<div id="guide-session" class="guide-stage" hidden><p class="muted">在这里直接选择会话、日期、人格和自动生成。选好后点下一步，最终确认时生效。</p></div>
+<div id="guide-review" class="guide-stage" hidden><h3>确认后，直接进入这段对话</h3><p id="guide-summary"></p><p class="muted">第一次没有历史记录很正常：授权前或通知未包含的内容无法补回。新消息进入同一 session，复制候选后由你确认发送。</p></div>
+<p id="guide-error" class="feedback" role="status" aria-live="polite"></p>
+<div class="guide-actions"><button id="guide-back" class="secondary">上一步</button><button id="guide-next" class="primary">下一步</button><button id="guide-later" class="ghost">保存进度，稍后继续</button></div>
+</section>
+<div id="setup-reminder" class="notice" hidden><p>首次配置尚未完成，继续后即可开始使用。</p><button id="resume-guide" class="secondary">继续配置</button></div>
+<section id="sessions" aria-labelledby="session-title">
+<h2 id="session-title">只关注你选择的会话</h2>
+<p class="muted">本机独立运行，无需开启电脑。列表来自本机出现过的 QQ / 微信通知，仅保存列表身份，选中并开始监听后才保存正文。</p>
+<div id="source-home"><div id="source-fields"><label for="source">消息来源</label><select id="source"><option value="all">QQ 与微信</option><option value="qq">QQ</option><option value="wechat">微信</option></select>
+<label for="peer">选择联系人或群</label><select id="peer"><option value="">等待 QQ / 微信通知</option></select>
+<p id="peer-note" class="muted">没有列表时先开启通知授权，并确认 QQ / 微信启用了消息通知及内容预览。</p>
+</div></div><div id="scope-home"><form id="scope-form">
+<fieldset><legend>初始上下文范围</legend><p class="muted">只从本机已接收的记录中加载。历史结束日期不会截断监听后的新消息；无法补齐授权前或被隐藏的记录。</p>
+<div class="dates"><div><label for="from">开始日期（北京时间）</label><input id="from" type="date" required></div><div><label for="to">结束日期</label><input id="to" type="date" required></div></div>
+<label for="limit">每次参考最近几条</label><select id="limit"><option>6</option><option selected>10</option><option>12</option><option>20</option><option>30</option></select></fieldset>
+<fieldset><legend>这段关系，怎么表达</legend><label for="persona">表达人格</label><select id="persona"></select>
+<label for="relation">关系与场景补充</label><textarea id="relation" maxlength="400" rows="3" placeholder="例如：一起做课程项目的同学，语气自然，回复简短一些"></textarea><label for="style">回复风格</label><input id="style" maxlength="200" placeholder="例如：短句、少用表情，先回应对方的问题"></fieldset>
+<label class="switch"><input id="listen" type="checkbox" checked><span>持续接收这个会话的新消息</span></label>
+<label class="switch"><input id="auto" type="checkbox"><span>收到新消息后自动生成回复</span></label>
+<p class="muted">自动生成会调用所选模型，产生 API 费用。候选仅供确认，复制不会被记为已发送。</p>
+<button id="save" class="primary" type="submit">保存范围并开始监听</button>
+</form></div>
+<article aria-labelledby="reply-title"><div class="section-heading"><h2 id="reply-title">候选回复</h2><button id="generate" class="secondary" disabled>立即生成</button></div>
+<p id="generation" role="status">选择会话后开始。</p><div id="progress" class="progress" role="progressbar" aria-label="生成中" hidden></div><div id="results"></div><button id="mark-replied" class="ghost">我已回复，清除候选</button><p class="muted">系统通知可能不包含你自己发出的消息。已在 QQ / 微信回复时，点此清除待生成任务；助手不会代你发送。</p></article>
+</section>
+<section id="settings" aria-labelledby="settings-title" hidden><h2 id="settings-title">三步，开始接收新消息</h2>
+<div id="permission-home"><article id="permission-card"><h3>1 · 授权通知访问</h3><p id="apps" class="muted">正在检测 QQ / 微信…</p><p>只处理 QQ / 微信；系统可能向服务投递其他通知，助手会立即过滤。未选中会话不保存正文，也不发送给模型。</p><button id="permission" class="primary">打开通知授权</button><p class="muted">隐藏内容、免打扰、应用未发出通知时，助手也收不到。授权失效或后台被系统停止时会显示断开；这里不能读取完整历史数据库。</p></article>
+</div><div id="model-home"><article id="model-card"><h3>2 · 配置模型服务</h3><p id="key-status" role="status">正在读取密钥状态…</p><button id="get-key" class="ghost">DeepSeek 密钥管理 ↗</button><form id="key-form"><label for="model-provider">模型服务</label><select id="model-provider"></select><label for="model-name">模型名称</label><input id="model-name" placeholder="填写服务商提供的模型名称"><label for="model-base">API 地址</label><input id="model-base" type="url" placeholder="https://…"><label class="switch"><input id="model-redact" type="checkbox" checked><span>发送前隐藏常见敏感信息</span></label><label for="key">API Key</label><input id="key" type="password" autocomplete="off" placeholder="粘贴后保存，下次无需重复填写"><button class="primary" type="submit">加密保存密钥</button></form></article>
+</div><article><h3>电脑与手机 · 共享当前会话</h3>
+<p>两端均可独立使用。同一局域网时，在电脑的「共享会话与配置」中启用连接，将配对链接粘贴到这里。只传所选会话，不传 API Key；模型请各自在本机配置。</p>
+<label for="transfer-link">电脑配对链接（仅保留在本页）</label><input id="transfer-link" type="text" autocomplete="off" placeholder="http://192.168.…/#pair=…">
+<div class="dates"><button id="transfer-pull" class="secondary">从电脑获取预览</button><button id="transfer-push" class="secondary">发送当前会话给电脑确认</button></div>
+<p id="transfer-status" role="status">尚未连接</p>
+<label for="transfer-target">接收对象（请确认是否同一个人或群）</label><select id="transfer-target"><option value="">导入为独立会话（不接收通知）</option></select><p class="muted">接收目标是「会话与回复」页当前选择的对象。未选择时导入为独立会话；通知身份不会自动匹配，请核对平台与对象。</p>
+<label class="switch"><input id="transfer-confirm" type="checkbox"><span>我已核对接收对象，允许导入并暂停其监听与自动生成</span></label>
+<button id="transfer-accept" class="primary" disabled>确认导入电脑预览</button>
+<details><summary>通过会话文件导入 / 导出历史上下文</summary><p>也可粘贴另一端导出的会话 JSON。最多 500 条；导入后可离线保留上下文，有网络时直接在手机生成。</p>
+<label for="transfer-json">会话内容（包含聊天隐私，请谨慎保存）</label><textarea id="transfer-json" rows="6" maxlength="1048576"></textarea>
+<button id="transfer-export" class="secondary">导出当前会话</button><button id="transfer-import" class="primary">确认导入粘贴内容</button></details></article><article><h3>配置会话与表达</h3><p>首次引导中可以直接选择对象、日期、参考条数、人格、回复风格和自动生成。保存后直接进入对应会话，以后打开应用会恢复上次对象。</p><button id="guide-reopen" class="secondary">打开可配置的新手引导</button></article>
+</section>
+<p id="feedback" class="feedback" role="status" aria-live="polite"></p>
+</main><div id="transition" aria-hidden="true"></div></body></html>

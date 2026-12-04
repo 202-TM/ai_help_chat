@@ -106,7 +106,9 @@ def scope_for_profile(profile_key: str | None) -> dict:
     peer = str(shared.get("peer") or "").strip()
     if not pkey or not kind or not peer:
         return {}
-    parts = pkey.split(":")
-    if len(parts) >= 4 and parts[-2] == kind and parts[-1] == peer:
+    parts = pkey.split(":", 3)
+    platform = str(shared.get("platform") or "").strip()
+    account = str(shared.get("account") or "").strip()
+    if platform and account and parts == [platform, account, kind, peer]:
         return shared
     return {}

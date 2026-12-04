@@ -2,8 +2,12 @@
 ; Build: ISCC.exe installer\ai_help_chat.iss
 
 #define AppName "AI Help Chat"
-#define AppVersion "0.1.0"
+#define AppVersion "0.1.0-beta.2"
+#define AppNumericVersion "0.1.0.2"
 #define AppPublisher "17hwliao"
+#ifndef AppSourceDir
+  #define AppSourceDir "..\dist\ai_help_chat"
+#endif
 
 [Setup]
 AppId={{8F3C2F0E-5B7A-4C2D-9E61-7A4B2C9D1E33}
@@ -26,7 +30,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#AppNumericVersion}
 VersionInfoProductName={#AppName}
 
 [Languages]
@@ -36,7 +40,7 @@ Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："; Flags: unchecked
 
 [Files]
-Source: "..\dist\ai_help_chat\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,data\*,*.log"
+Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json,data\*,*.log"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\ai_help_chat.exe"

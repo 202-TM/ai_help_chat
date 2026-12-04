@@ -189,7 +189,7 @@ def _scan_memory(pid: int, *, on_progress=None) -> list[bytes]:
 
 
 def _read(k32, handle, addr: int, size: int) -> bytes | None:
-    if addr <= 0 or size <= 0 or size > 4096:
+    if addr <= 0 or size <= 0 or size > 0x4000:
         return None
     buf = ctypes.create_string_buffer(size)
     got = ctypes.c_size_t(0)
@@ -266,7 +266,8 @@ def discover_wechat_keys(*, account_hint: str = "", on_progress=None) -> KeyDisc
     db_files = sorted(p for p in db_storage.rglob("*.db") if p.is_file())
     for db in db_files:
         try:
-            salt = db.read_bytes()[:16]
+            with db.open("rb") as source:
+                salt = source.read(16)
         except OSError:
             continue
         for raw_key in candidates:

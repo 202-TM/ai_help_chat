@@ -1,0 +1,72 @@
+[
+  {
+    "id": "deepseek",
+    "label": "DeepSeek 官网",
+    "api": "openai",
+    "base": "https://api.deepseek.com",
+    "model": "deepseek-flash"
+  },
+  {
+    "id": "moonshot",
+    "label": "Moonshot (Kimi)",
+    "api": "openai",
+    "base": "https://api.moonshot.cn/v1",
+    "model": ""
+  },
+  {
+    "id": "zhipu",
+    "label": "智谱 GLM",
+    "api": "openai",
+    "base": "https://open.bigmodel.cn/api/paas/v4",
+    "model": ""
+  },
+  {
+    "id": "dashscope",
+    "label": "通义千问",
+    "api": "openai",
+    "base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "model": ""
+  },
+  {
+    "id": "siliconflow",
+    "label": "硅基流动",
+    "api": "openai",
+    "base": "https://api.siliconflow.cn/v1",
+    "model": ""
+  },
+  {
+    "id": "stepfun",
+    "label": "阶跃星辰",
+    "api": "openai",
+    "base": "https://api.stepfun.com/v1",
+    "model": ""
+  },
+  {
+    "id": "baichuan",
+    "label": "百川智能",
+    "api": "openai",
+    "base": "https://api.baichuan-ai.com/v1",
+    "model": ""
+  },
+  {
+    "id": "anthropic",
+    "label": "Anthropic",
+    "api": "anthropic",
+    "base": "https://api.anthropic.com",
+    "model": ""
+  },
+  {
+    "id": "custom_openai",
+    "label": "自定义 · OpenAI 兼容",
+    "api": "openai",
+    "base": "",
+    "model": ""
+  },
+  {
+    "id": "custom_anthropic",
+    "label": "自定义 · Anthropic 兼容",
+    "api": "anthropic",
+    "base": "",
+    "model": ""
+  }
+]

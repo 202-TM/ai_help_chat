@@ -69,6 +69,8 @@ def normalize_scope(payload: dict) -> dict:
     if not peer:
         raise ValueError('peer is required')
     scope = {
+        'platform': str(payload.get('platform') or 'qq').strip(),
+        'account': str(payload.get('account') or '').strip(),
         'kind': kind,
         'peer': peer[:80],
         'name': str(payload.get('name') or '').strip()[:80],

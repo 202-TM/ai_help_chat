@@ -4,6 +4,7 @@ import json
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -593,6 +594,45 @@ class SelectedServerTests(unittest.IsolatedAsyncioTestCase):
                                    headers=self.headers) as response:
             self.assertEqual(response.status, 403)
 
+    async def test_request_dates_remain_narrow_when_another_client_widens_selection(self):
+        for timestamp in (1700000000, 1700200000):
+            packet = event(str(timestamp), time=timestamp, user_id=20002,
+                           sender={'user_id': 20002},
+                           message=[{'type': 'text', 'data': {'text': str(timestamp)}}])
+            self.archive.store.upsert(normalize_event(packet, 'snowluma', ACCOUNT, {}))
+        self.archive.store.commit()
+        self.assertEqual(await self.select(date_from='2023-11-01', date_to='2023-12-01'), 200)
+        query = '/api/messages?kind=private&peer=20002&after_ts=1700000000&end_ts=1700000001'
+        async with self.client.get(self.url + query, headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual([row['ts'] for row in await response.json()], [1700000000])
+
+    async def test_assistant_scope_binds_server_account(self):
+        payload = {'kind': 'private', 'peer': '20002', 'account': 'wrong', 'platform': 'wechat'}
+        async with self.client.post(self.url + '/api/assistant/scope', json=payload,
+                                    headers=self.headers) as response:
+            self.assertEqual(response.status, 200)
+            scope = (await response.json())['scope']
+            self.assertEqual(scope['account'], str(ACCOUNT))
+            self.assertEqual(scope['platform'], 'qq')
+
+    async def test_live_context_is_separate_from_historical_end_and_denied_when_paused(self):
+        now = int(time.time())
+        for timestamp, peer in ((1700000000, 20002), (now - 100, 20002), (now, 20002), (now, 20003)):
+            packet = event(str(timestamp) + str(peer), time=timestamp, user_id=peer,
+                           sender={'user_id': peer}, message=[{'type': 'text', 'data': {'text': str(timestamp)}}])
+            self.archive.store.upsert(normalize_event(packet, 'snowluma', ACCOUNT, {}))
+        self.archive.store.commit()
+        self.assertEqual(await self.select(date_from='2023-11-01', date_to='2023-12-01', listen=True), 200)
+        query = '/api/messages?kind=private&peer=20002'
+        async with self.client.get(self.url + query, headers=self.headers) as response:
+            self.assertEqual([row['ts'] for row in await response.json()], [1700000000])
+        async with self.client.get(self.url + query + '&live=1&after_ts=0', headers=self.headers) as response:
+            self.assertEqual([row['ts'] for row in await response.json()], [now])
+        self.assertEqual(await self.select(listen=False), 200)
+        async with self.client.get(self.url + query + '&live=1', headers=self.headers) as response:
+            self.assertEqual(response.status, 403)
+
     async def test_live_events_outside_selection_are_dropped(self):
         self.assertEqual(await self.select(), 200)
         ws_url = self.url + '/onebot/snowluma'
@@ -644,6 +684,33 @@ class SelectedServerTests(unittest.IsolatedAsyncioTestCase):
             async with self.client.get(self.url + '/images/' + str(attachment_id),
                                        headers=self.headers) as response:
                 self.assertEqual(response.status, expected)
+    async def test_live_images_follow_the_same_history_plus_live_scope_as_text(self):
+        fixture=self.root/'data'/'images'/'live-fixture.png'
+        fixture.parent.mkdir(parents=True,exist_ok=True)
+        Image.new('RGB',(2,3),'green').save(fixture)
+        self.assertEqual(await self.select(listen=True),200)
+        now=int(time.time())
+        ids=[]
+        for i,(timestamp,peer) in enumerate(((now,20002),(1700200000,20002),(now,20003))):
+            packet=event('live-media-'+str(i),time=timestamp,user_id=peer,sender={'user_id':peer},
+                         message=[{'type':'image','data':{}}])
+            mid=self.archive.store.upsert(normalize_event(packet,'snowluma',ACCOUNT,{}))
+            self.archive.store.db.execute("UPDATE attachments SET state='saved',relative_path=? WHERE message_id=?",('data/images/live-fixture.png',mid))
+            ids.append(self.archive.store.db.execute('SELECT id FROM attachments WHERE message_id=?',(mid,)).fetchone()[0])
+        self.archive.store.commit()
+        for identity,status in zip(ids,(200,404,404)):
+            async with self.client.get(self.url+'/images/'+str(identity),headers=self.headers) as response:
+                self.assertEqual(response.status,status)
+        scope_sql,scope_params=self.archive._media_scope()
+        eligible=self.archive.store.db.execute('SELECT a.id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE 1=1'+scope_sql,scope_params).fetchall()
+        self.assertEqual([r[0] for r in eligible],[ids[0]])
+        self.archive.store.db.execute("UPDATE attachments SET state='missing'")
+        self.archive.store.commit()
+        async with self.client.post(self.url+'/api/retry-images',headers=self.headers) as response:
+            self.assertEqual(response.status,200)
+        states=self.archive.store.db.execute('SELECT id,state FROM attachments ORDER BY id').fetchall()
+        self.assertEqual([r[1] for r in states],['pending','missing','missing'])
+
     async def test_retry_images_is_limited_to_selection(self):
         attachment_ids = []
         for timestamp, peer in ((1700000000, 20002), (1700200000, 20002),

@@ -19,12 +19,15 @@ class ModelError(Exception):
         self.status = status
 
 
-def redact_secrets(text: str) -> str:
+def redact_secrets(text: str, *, extra=()) -> str:
     """Strip every live key from any string before display or logging."""
     if not isinstance(text, str):
         text = str(text)
     for env in ENV_VARS:
         key = os.environ.get(env) or ""
+        if key:
+            text = text.replace(key, "[REDACTED]")
+    for key in extra:
         if key:
             text = text.replace(key, "[REDACTED]")
     return text
@@ -38,7 +41,7 @@ def _status_of(exc: Exception) -> int | None:
     return None
 
 
-def _fail(exc: Exception, what: str) -> NoReturn:
+def _fail(exc: Exception, what: str, *, api_key: str | None = None) -> NoReturn:
     """Convert SDK exceptions into a safe, user-facing ModelError."""
     if isinstance(exc, ModelError):
         raise exc
@@ -51,7 +54,7 @@ def _fail(exc: Exception, what: str) -> NoReturn:
         429: "被限流",
         529: "服务过载",
     }.get(status, "")
-    detail = redact_secrets(str(exc)).strip()[:300]
+    detail = redact_secrets(str(exc), extra=(api_key,)).strip()[:300]
     head = f"{what} HTTP {status}" if status else f"{what}失败"
     raise ModelError(f"{head}: {hint or detail or type(exc).__name__}", status) from None
 

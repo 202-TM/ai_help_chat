@@ -164,6 +164,13 @@ def on_toggle_capture(on):
     capture_on.set()
 
 
+def initialize_capture():
+    """Startup only exposes metadata; capture requires an explicit user action."""
+    capture_on.clear()
+    ov.set_capture(False, "会话列表与历史由本地数据读取；选定对象并确认范围后开始接收新消息"
+                   if ov.qqGroup.configured else "请先配置消息来源并选择会话；需要屏幕识别时手动开启采集")
+
+
 def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names):
     try:
         out = analyze(
@@ -271,6 +278,12 @@ def _consume_pending_quick(title: str, rows: list, ok: bool) -> bool:
     return True
 
 
+def auto_enabled(title):
+    if chatapps.is_archived_chat(title):
+        return settings.session_auto(ov.profile_key_of(title))
+    return settings.auto_analyze()
+
+
 def on_archive_synced(title, rows, incoming=False):
     global _last_active_archive_title
     chat = chat_of(title)
@@ -289,17 +302,20 @@ def on_archive_synced(title, rows, incoming=False):
     if _consume_pending_quick(title, rows, True):
         return
 
-    if old_rows == rows:
+    if old_rows == rows and not incoming:
         return
+    if old_rows == rows and incoming:
+        chat["rev"] += 1
     has_her_tail = bool(rows and rows[-1][0] == "her")
     if incoming and has_her_tail:
         _last_active_archive_title = title
         if getattr(ov, "auto_follow_enabled", lambda: False)() is True and can_auto_switch():
             ov.select_chat(title)
         now_current = conversation_is_current(title)
-        if settings.auto_analyze() and now_current:
+        if auto_enabled(title) and now_current:
             earliest = last_auto_at.get(title, -999.0) + _AUTO_COOLDOWN_SEC
             pending_auto[title] = max(time.monotonic() + 2.5, earliest)
+            ov.set_status("收到新消息，正在合并连续消息后自动生成…", "busy")
         elif now_current and not chat["busy"]:
             ov.set_status("收到新消息，需要时点“立即生成建议”即可")
     elif not has_her_tail:
@@ -325,6 +341,7 @@ def on_archive_load_failed(title, reason=""):
 
 
 def on_persona_changed(title):
+    pending_auto.pop(title, None)
     if not title:
         return
     chat = chat_of(title)
@@ -476,7 +493,7 @@ def _process_pending_auto():
     now = time.monotonic()
     ready = [title for title, due in list(pending_auto.items()) if now >= due]
     for title in ready:
-        if not settings.auto_analyze() or not conversation_is_current(title):
+        if not auto_enabled(title) or not conversation_is_current(title):
             pending_auto.pop(title, None)
             continue
         if is_chat_busy(title):
@@ -626,7 +643,12 @@ def tick():
                 visible = conversation_is_current(title)
                 if kind == "ok":
                     is_stale = revision != chat["rev"]
-                    stored = {**r, "stale": True} if is_stale else r
+                    if is_stale:
+                        if visible:
+                            _sync_current_busy_ui()
+                            ov.set_status("收到更新的消息，已丢弃旧请求的结果", "warning")
+                        continue
+                    stored = r
                     chat["result"] = stored
                     if visible:
                         ov.show(stored)
@@ -696,17 +718,7 @@ if __name__ == "__main__":
         level="success" if ov.qqGroup.configured else "info",
     )
     guide_opened = ov.maybe_show_onboarding()
-    if not ov.qqGroup.configured:
-        try:
-            state["hwnd"], found = find_chat_hwnd()
-            state["app"] = found.key
-        except RuntimeError:
-            ov.set_capture(False, "未找到聊天窗口，打开后再开启采集")
-        else:
-            capture_on.set()
-            child = spawn_worker()
-    else:
-        ov.set_capture(False, "微信(Moect) 与 QQ 会话已通过本地数据库实时同步；如需屏幕采集其他软件可点右上角开启")
+    initialize_capture()
     if settings.debug_view():
         set_debug(True)
     if not settings.has_key() and not guide_opened:

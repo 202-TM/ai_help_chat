@@ -59,7 +59,7 @@ def _openai(base_url, api_key, model, system, user_turns, temperature, max_token
             stream=False,  # DeepSeek 要显式关；别家无所谓
             **({"extra_body": extra_body} if extra_body else {}))
     except Exception as exc:
-        _fail(exc, "起草")
+        _fail(exc, "起草", api_key=api_key)
     return resp.choices[0].message.content or ""
 
 
@@ -78,7 +78,7 @@ def _anthropic(base_url, api_key, model, system, user_turns, temperature, max_to
                                          messages=_turns(user_turns), max_tokens=max_tokens,
                                          **extra)
     except Exception as exc:
-        _fail(exc, "起草")
+        _fail(exc, "起草", api_key=api_key)
     # 开了思考的话前面还有 thinking 块，只取文本块
     return "".join(b.text for b in message.content if getattr(b, "type", "") == "text")
 
@@ -94,7 +94,7 @@ def list_models(api_type: str, base_url: str | None, api_key: str,
                                          timeout=timeout, max_retries=1)
             ids = [m.id for m in client.models.list()]
         except Exception as exc:
-            _fail(exc, "取模型列表")
+            _fail(exc, "取模型列表", api_key=api_key)
     elif api_type == "openai":
         import openai
 
@@ -104,7 +104,7 @@ def list_models(api_type: str, base_url: str | None, api_key: str,
                                    **({"default_headers": headers} if headers else {}))
             ids = [m.id for m in client.models.list()]
         except Exception as exc:
-            _fail(exc, "取模型列表")
+            _fail(exc, "取模型列表", api_key=api_key)
     else:
         raise ModelError(f"unsupported api_type: {api_type!r}")
     return sorted(set(ids))

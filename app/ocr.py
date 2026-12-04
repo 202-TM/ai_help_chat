@@ -86,11 +86,34 @@ def similar(a, b):
     return len(a) == len(b) >= 3 and sum(x != y for x, y in zip(a, b)) <= 1  # 短句错一个字
 
 
+def qq_bubble_side(chat, box, background):
+    """Resolve custom QQ skins by a flat bubble's side; ambiguous bubbles are ignored."""
+    height, width = chat.shape[:2]
+    left, right = int(min(p[0] for p in box)), int(max(p[0] for p in box))
+    for y in (int(min(p[1] for p in box))-2, int(max(p[1] for p in box))+2):
+        if not 0 <= y < height or not 0 <= left < right < width:
+            continue
+        mask = np.abs(chat[y].astype(int) - background).sum(axis=1) <= 6
+        if not mask[left:right+1].all():
+            continue
+        a, b = left, right
+        while a > 0 and mask[a-1]:
+            a -= 1
+        while b < width-1 and mask[b+1]:
+            b += 1
+        if a <= width*.25 and b < width*.85:
+            return 'her'
+        if a > width*.25 and b >= width*.75:
+            return 'me'
+    return None
+
+
 class Reader:
     """一个会话一个 Reader：lh/seen 各自算各自的，切走再切回来不会把旧消息当新的重报一遍。"""
 
-    def __init__(self, app: ChatApp = DEFAULT):
+    def __init__(self, app: ChatApp = DEFAULT, *, geometry_side=False):
         self.app = app
+        self.geometry_side = geometry_side
         self.ocr = _engine(app)
         self.lh = None  # 正常气泡字高，头一帧定
         self.seen = []  # [(who, name, text)]，累计，封顶 500
@@ -130,6 +153,11 @@ class Reader:
                 # 字比正常气泡小得多 = 图片消息（截图/表情包）里的字，不是气泡
                 self.last_boxes.append(rect + ("image" if kind is None else "tiny", text))
                 continue
+            if self.geometry_side and self.app.key == 'qq':
+                kind = qq_bubble_side(chat, box, bg)
+                if kind is None:
+                    self.last_boxes.append(rect + ("uncertain", text))
+                    continue
             self.last_boxes.append(rect + (kind, text))
             raw.append((kind, name if kind == "her" else None, text, box[0][1], box[2][1], h))
         if not self.lh and len(raw) >= 3:

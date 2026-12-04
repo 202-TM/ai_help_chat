@@ -167,6 +167,52 @@ def auto_analyze() -> bool:
     return bool(_read("auto_analyze", False))
 
 
+def session_auto(profile_key: str | None) -> bool:
+    row = (_read("session_reply", {}) or {}).get(profile_key or "", {})
+    mode = row.get("mode", "inherit")
+    return auto_analyze() if mode == "inherit" else mode == "auto"
+
+
+def session_reply_mode(profile_key: str | None) -> str:
+    return (_read("session_reply", {}) or {}).get(profile_key or "", {}).get("mode", "inherit")
+
+
+def startup_session() -> dict:
+    value = _read("startup_session", {})
+    return value if isinstance(value, dict) else {}
+
+
+@_locked
+def save_startup_session(value: dict) -> None:
+    from services.qq_chat_archive.scope import date_bounds
+    date_bounds(value.get("date_from"), value.get("date_to"))
+    if not value.get("profile_key"):
+        raise ValueError("请选择一个会话")
+    with _file_lock():
+        data = _read_config_strict()
+        data["startup_session"] = {key: value[key] for key in
+                                   ("profile_key", "date_from", "date_to", "listen", "restore")}
+        _write_config(data)
+
+
+def session_context(profile_key: str | None) -> int:
+    row = (_read("session_reply", {}) or {}).get(profile_key or "", {})
+    return max(3, min(30, int(row.get("context", context()))))
+
+
+@_locked
+def save_session_reply(profile_key: str, mode: str, context_n: int | None = None) -> None:
+    if not profile_key or mode not in ("inherit", "manual", "auto"):
+        raise ValueError("请选择会话和生成方式")
+    with _file_lock():
+        data = _read_config_strict()
+        row = data.setdefault("session_reply", {}).setdefault(profile_key, {})
+        row["mode"] = mode
+        if context_n is not None:
+            row["context"] = max(3, min(30, int(context_n)))
+        _write_config(data)
+
+
 def _legacy_scope(title: str) -> str:
     return "archived" if chatapps.is_archived_chat(title) else "ocr"
 
@@ -271,9 +317,9 @@ def save_profile(
         was_deleted = bool(prev.get("_deleted")) if isinstance(prev, dict) else False
         kept_persona = personas.normalize(prev.get("persona")) if not was_deleted else personas.DEFAULT_PERSONA
         entry = {
-            "relation": ("" if was_deleted else prev.get("relation", "")) if relation is None else str(relation).strip()[:80],
+            "relation": ("" if was_deleted else prev.get("relation", "")) if relation is None else str(relation).strip()[:400],
             "background": str(background).strip()[:350],
-            "my_tone": ("" if was_deleted else prev.get("my_tone", "")) if my_tone is None else str(my_tone).strip()[:150],
+            "my_tone": ("" if was_deleted else prev.get("my_tone", "")) if my_tone is None else str(my_tone).strip()[:200],
             "stats_note": ("" if was_deleted else prev.get("stats_note", "")) if stats_note is None else str(stats_note).strip()[:150],
             "persona": kept_persona if persona is None else personas.normalize(persona),
             "rev": cur_rev + 1,
@@ -551,7 +597,7 @@ def analysis_snapshot(title: str | None = None, *, profile_key: str | None = Non
         rel_ctx = profile_context(title, profile_key=profile_key, redact_title=redact_on) if title else relationship()
         return {
             "relationship": rel_ctx,
-            "context": context(),
+            "context": session_context(profile_key),
             "style": style(),
             "provider": provider,
             "provider_name": DRAFT_PROVIDERS[provider].name,
@@ -614,6 +660,8 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
                                 else str(_read("key_fingerprint") or "").strip()),
             "reply_target": flag(reply_target_on, reply_target),
             "auto_analyze": flag(auto_analyze_on, auto_analyze),
+            "session_reply": _read("session_reply", {}),
+            "startup_session": startup_session(),
             "redact_sensitive": flag(redact_sensitive_on, redact_sensitive),
             "thinking": flag(thinking_on, thinking),
             "check_update": flag(check_update_on, check_update),
