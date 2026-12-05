@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""API 接入表：可选的 JEV 判断 + 按 API 类型接入的起草模型。
+"""API 接入表：按 API 类型接入的起草模型。
 
 起草层只认两种 API 类型：
 - ``openai``    OpenAI Chat Completions 兼容接口（DeepSeek、Kimi、GLM、通义、硅基流动等）
@@ -12,18 +12,9 @@ from __future__ import annotations
 
 from collections import namedtuple
 
-JEV_ENV = "JEV_API_KEY"
 LLM_ENV = "LLM_API_KEY"
 # 迁移：老版本按来源存的 DeepSeek 变量。新变量空着时先用老的，保存一次就迁到新名字。
 LEGACY = {LLM_ENV: "DEEPSEEK_API_KEY"}
-TYPESAFE_BASE = "https://api.typesafe.ai"
-
-# 判断层保留 JEV/TypeSafe 作为可选增强；不配置 JEV 时 engine 会用起草模型做判断。
-_Jev = namedtuple("_Jev", "name default")
-JEV_PROVIDERS = {
-    "typesafe": _Jev("TypeSafe 直连（可选）", "jev-latest"),
-}
-
 _NONE = lambda on: {}  # noqa: E731
 # api_type 只有 openai / anthropic 两种；base 空 = 自定义来源，必须由用户填写。
 _Api = namedtuple("_Api", "name api_type base default extra headers keep",
@@ -52,17 +43,12 @@ CUSTOM = ("custom_openai", "custom_anthropic")
 DEFAULT_DRAFT = "deepseek"
 # 设置页那句「只有 … 认思考开关」照着这里写
 THINKING = ("DeepSeek 官网", "Anthropic")
-ENV_VARS = sorted({JEV_ENV, LLM_ENV, *LEGACY.values()})
+ENV_VARS = sorted({LLM_ENV, *LEGACY.values()})
 
 
 def get_draft(provider: str) -> _Api:
     """按 key 取起草配置；未知 key 退回默认，避免脏配置把程序打挂。"""
     return DRAFT_PROVIDERS.get(provider) or DRAFT_PROVIDERS[DEFAULT_DRAFT]
-
-
-def get_jev(provider: str) -> _Jev:
-    """按 key 取 JEV 配置；目前只有 TypeSafe 一条路。"""
-    return JEV_PROVIDERS.get(provider) or JEV_PROVIDERS["typesafe"]
 
 
 def is_custom(provider: str) -> bool:
@@ -75,7 +61,7 @@ if __name__ == "__main__":
     assert all(p.base or key in CUSTOM for key, p in DRAFT_PROVIDERS.items())
     assert all(not DRAFT_PROVIDERS[key].base for key in CUSTOM)
     assert next(iter(DRAFT_PROVIDERS)) == DEFAULT_DRAFT
-    assert "openrouter" not in DRAFT_PROVIDERS and "openrouter" not in JEV_PROVIDERS
+    assert "openrouter" not in DRAFT_PROVIDERS
     assert DRAFT_PROVIDERS["deepseek"].extra(True) == {"thinking": {"type": "enabled"}}
     assert DRAFT_PROVIDERS["deepseek"].extra(False) == {"thinking": {"type": "disabled"}}
     assert DRAFT_PROVIDERS["moonshot"].extra(True) == {}

@@ -1,5 +1,6 @@
 """Conversation and inclusive Beijing calendar-date boundaries."""
 from datetime import date, datetime, time, timedelta, timezone
+import time as clock
 
 CN = timezone(timedelta(hours=8))
 
@@ -22,8 +23,16 @@ def selected_scope(payload, account):
     if payload.get('account') and str(payload['account']) != str(account):
         raise ValueError('Account mismatch')
     start, end = date_bounds(payload.get('date_from'), payload.get('date_to'))
-    return {'account': str(account), 'kind': kind, 'peer': peer,
-            'peer_uin': str(payload.get('peer_uin') or peer), 'start_ts': start, 'end_ts': end}
+    scope = {'account': str(account), 'kind': kind, 'peer': peer,
+             'peer_uin': str(payload.get('peer_uin') or peer), 'start_ts': start, 'end_ts': end}
+    if payload.get('listen') is True:
+        scope['listen_from'] = int(clock.time())
+    return scope
+
+
+def scope_time_allowed(scope, timestamp):
+    return bool(scope and (scope['start_ts'] <= timestamp < scope['end_ts'] or
+                (scope.get('listen_from') is not None and scope['listen_from'] <= timestamp <= int(clock.time()) + 5)))
 
 
 def event_in_scope(event, scope, account, contacts=None):
@@ -40,4 +49,4 @@ def event_in_scope(event, scope, account, contacts=None):
         timestamp = int(event.get('time') or 0)
     except (TypeError, ValueError):
         return False
-    return scope['start_ts'] <= timestamp < scope['end_ts']
+    return scope_time_allowed(scope, timestamp)

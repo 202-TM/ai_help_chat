@@ -11,10 +11,14 @@ hiddenimports = [
     # 父进程这边 engine 也是运行时才走到，一并钉死，别指望静态分析都能扫出来
     "app.worker", "app.capture", "app.ocr", "app.fill", "app.overlay", "app.settings",
     "app.version", "app.update", "app.debugwin", "app.qq_group", "app.wechat_moect",
-    "app.ui_theme",
+    "app.ui_theme", "app.onboarding",
+    "app.wechat_key_extract",
+    "app.session_share", "app.lan_exchange", "app.session_store", "core.session_transfer",
+    "app.window_receiver", "app.client_launch", "core.window_feed", "core.live_context",
     "services.qq_chat_archive.scope",
-    "core.engine", "core.draft", "core.fast_strategy", "core.jev_client", "core.questions",
+    "core.engine", "core.draft", "core.fast_strategy", "core.questions",
     "core.providers", "core.llm", "core.privacy",
+    "core.personas",
 ]
 datas, binaries = [], []
 datas += [("app/assets", "app/assets")]  # 按钮轻触声与下拉箭头
@@ -23,9 +27,8 @@ for pkg in (
     "onnxruntime",           # capi 下面那堆 DLL
     "qfluentwidgets",        # qss / 图标资源
     "windows_capture",       # Rust 编译的 .pyd
-    # 三个模型 SDK：core/llm.py 和 jev_client 里是**函数内 import**，静态分析扫不到，必须显式收
+    # 模型 SDK：core/llm.py 里是**函数内 import**，静态分析扫不到，必须显式收
     "openai",
-    "typesafe_sdk",
     "anthropic",
     "cryptography",
     "zstandard",

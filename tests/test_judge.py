@@ -3,7 +3,7 @@ import json
 import pytest
 
 from core import judge
-from core.jev_client import JevError
+from core.errors import ModelError
 
 
 QUESTIONS = {
@@ -68,5 +68,5 @@ def test_judge_uses_chat_and_parses_json(monkeypatch):
 
 
 def test_judge_requires_an_explicit_model():
-    with pytest.raises(JevError, match="缺少模型"):
+    with pytest.raises(ModelError, match="缺少模型"):
         judge.judge({}, QUESTIONS, "openai", None, "sk-test", "")

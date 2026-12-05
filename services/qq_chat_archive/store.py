@@ -23,6 +23,7 @@ class Store:
     def __init__(self, path, *, read_only=False, initialize=True):
         self.path = Path(path).resolve()
         self.read_only = bool(read_only)
+        self._conv_has_source = None
         if self.read_only:
             self.db = sqlite3.connect(
                 self.path.as_uri() + '?mode=ro',
@@ -277,18 +278,34 @@ class Store:
                 'cache_index': self.get_state('cache_index', {}),
             }
 
-    def conversations(self, limit=150, account=None, with_latest=False):
+    def conversations(self, limit=150, account=None, with_latest=False, source=None):
         with self._snapshot():
+            if self._conv_has_source is None:
+                self._conv_has_source = 'source' in {
+                    row[1] for row in self.db.execute('PRAGMA table_info(conversations)')
+                }
+            has_source = self._conv_has_source
             sql = '''SELECT c.*, coalesce(p.remark,'') remark, coalesce(p.nickname,'') nickname,
                 coalesce(nullif(c.title,''),nullif(p.remark,''),p.nickname,c.peer_uin) display_name
                 FROM conversations c LEFT JOIN contacts p ON c.peer=p.uid'''
             params = []
+            where = []
             if account:
-                sql += ' WHERE c.account=?'
+                where.append('c.account=?')
                 params.append(str(account))
+            if source and has_source:
+                where.append("coalesce(c.source,'qq')=?")
+                params.append(str(source))
+            if where:
+                sql += ' WHERE ' + ' AND '.join(where)
             sql += ' ORDER BY c.last_ts DESC LIMIT ?'
             params.append(limit)
             convs = [dict(r) for r in self.db.execute(sql, params)]
+            if not has_source:
+                for c in convs:
+                    c['source'] = 'qq'
+                if source:
+                    convs = [c for c in convs if c['source'] == source]
             if with_latest:
                 for c in convs:
                     last = self.db.execute(

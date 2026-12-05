@@ -3,7 +3,6 @@ from core import providers
 
 def test_openrouter_is_gone():
     assert "openrouter" not in providers.DRAFT_PROVIDERS
-    assert "openrouter" not in providers.JEV_PROVIDERS
     assert "OPENROUTER_API_KEY" not in providers.ENV_VARS
     for spec in providers.DRAFT_PROVIDERS.values():
         assert "openrouter" not in (spec.base or "").lower()

@@ -14,12 +14,5 @@
   ],
   "max_image_bytes": 67108864,
   "backfill_conversations": 20,
-  "backfill_pages": 3,
-  "jev_group": {
-    "id": "100000000",
-    "name": "示例群聊",
-    "port": 6297,
-    "token": "REPLACE_WITH_RANDOM_GROUP_TOKEN",
-    "source_token": "REPLACE_WITH_RANDOM_BRIDGE_SOURCE_TOKEN"
-  }
+  "backfill_pages": 3
 }

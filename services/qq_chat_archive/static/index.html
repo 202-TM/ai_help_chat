@@ -25,6 +25,9 @@
         <p id="connection" class="conn">正在连接归档服务…</p>
       </div>
     </div>
+    <button id="guide-open" class="pf-btn icon" type="button" aria-label="打开操作指引" title="操作指引">
+      <span aria-hidden="true">?</span>
+    </button>
     <button id="mute" class="pf-btn icon" type="button" aria-label="界面音效开关" aria-pressed="true">
       <span id="mute-icon" aria-hidden="true">♪</span>
     </button>
@@ -33,6 +36,7 @@
   <nav class="tabbar" aria-label="主导航">
     <button class="tab" type="button" data-view="sessions" aria-current="page">会话</button>
     <button class="tab" type="button" data-view="search">搜索</button>
+    <button class="tab" type="button" data-view="assistant">助手</button>
     <button class="tab" type="button" data-view="status">状态</button>
   </nav>
 
@@ -44,17 +48,23 @@
             <h2 id="sessions-heading">会话</h2>
             <button id="refresh-sessions" class="pf-btn ghost icon" type="button" aria-label="刷新会话列表">⟳</button>
           </div>
-          <button id="all" class="chip chip--on" type="button" aria-pressed="true">全部会话</button>
+          <div class="platform-filter" role="group" aria-label="会话来源">
+            <button class="chip platform-chip" type="button" data-source="all" aria-pressed="true">全部</button>
+            <button class="chip platform-chip" type="button" data-source="qq" aria-pressed="false">QQ</button>
+            <button class="chip platform-chip" type="button" data-source="wechat" aria-pressed="false">微信</button>
+          </div>
+          <p id="wechat-status" class="muted small" hidden></p>
+          <button id="all" class="chip" type="button" aria-pressed="false">清除选择</button>
           <div id="sessions" class="session-list"></div>
         </div>
 
         <div class="pane msg-pane" id="msg-pane">
           <div class="pane-head">
             <button id="back" class="pf-btn ghost icon back" type="button" aria-label="返回会话列表">←</button>
-            <h2 id="title" tabindex="-1">全部会话</h2>
+            <h2 id="title" tabindex="-1">请选择会话</h2>
             <span id="msg-count" class="muted"></span>
           </div>
-          <p id="notice" class="muted notice">图片已保存后可点开查看；缺失图片会保留占位。</p>
+          <p id="notice" class="muted notice">先选会话、设置起止日期，再点会话拉取该范围消息；改日期后再次点击会话即可重新拉取。</p>
           <button id="more" class="pf-btn secondary more" type="button" hidden>加载更早记录</button>
           <div id="messages" class="messages" role="log" aria-live="polite"></div>
         </div>
@@ -73,6 +83,53 @@
       </div>
     </section>
 
+    <section id="view-assistant" class="view" aria-labelledby="assistant-heading" hidden>
+      <div class="pane">
+        <div class="pane-head">
+          <h2 id="assistant-heading" tabindex="-1">回复助手</h2>
+          <span id="assistant-conn" class="muted small"></span>
+        </div>
+        <form id="assistant-form" class="assistant-form">
+          <label class="field">
+            <span>DeepSeek API Key</span>
+            <input id="assistant-key" class="input" type="password" placeholder="sk-..." autocomplete="off">
+          </label>
+          <div class="field-row">
+            <button id="assistant-key-save" class="pf-btn secondary" type="button">保存 Key</button>
+            <span id="assistant-key-status" class="muted small">Key 只保存在本机服务，不写进聊天记录。</span>
+          </div>
+          <label class="field">
+            <span>会话来源</span>
+            <select id="assistant-source" class="input">
+              <option value="all">全部</option>
+              <option value="qq">QQ</option>
+              <option value="wechat">微信</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>会话</span>
+            <select id="assistant-peer" class="input"></select>
+          </label>
+          <div class="field-row">
+            <label class="field"><span>开始日期</span><input id="assistant-from" class="input" type="date"></label>
+            <label class="field"><span>结束日期</span><input id="assistant-to" class="input" type="date"></label>
+          </div>
+          <label class="field">
+            <span>对话人格</span>
+            <select id="assistant-persona" class="input"></select>
+          </label>
+          <label class="field">
+            <span>关系 / 背景（可选）</span>
+            <textarea id="assistant-relation" class="input" rows="2" placeholder="例如：同事，平时说话简洁"></textarea>
+          </label>
+          <p id="assistant-status" class="muted small"></p>
+          <button id="assistant-generate" class="pf-btn primary" type="submit">生成 3 条候选</button>
+        </form>
+        <div id="assistant-results" class="candidates" role="log" aria-live="polite"></div>
+          <div class="progress-track" id="assistant-progress" aria-hidden="true"><i></i></div>
+      </div>
+    </section>
+
     <section id="view-status" class="view" aria-labelledby="status-heading" hidden>
       <div class="pane">
         <div class="pane-head">
@@ -81,6 +138,7 @@
         </div>
         <div id="stats" class="stats"></div>
         <p id="progress" class="progress">正在读取状态…</p>
+        <div class="progress-track" id="import-progress" aria-hidden="true"><i></i></div>
         <div class="actions">
           <button id="reconcile" class="pf-btn primary" type="button">补拉最近记录</button>
           <button id="retry" class="pf-btn secondary" type="button">重试缺失图片</button>
@@ -89,6 +147,112 @@
       </div>
     </section>
   </main>
+
+  <dialog id="guide" class="guide" aria-labelledby="guide-title">
+    <div class="guide-head">
+      <div>
+        <p class="guide-kicker">AI HELP CHAT · 手机归档</p>
+        <h2 id="guide-title" tabindex="-1">操作指引</h2>
+      </div>
+      <button id="guide-close" class="pf-btn icon" type="button" aria-label="关闭操作指引">×</button>
+    </div>
+
+    <div class="guide-meter" aria-hidden="true">
+            <span id="guide-count">1 / 6</span>
+      <span class="guide-track"><i id="guide-fill"></i></span>
+    </div>
+
+    <div id="guide-body" class="guide-body">
+      <section class="guide-step" data-step="0">
+        <p class="guide-kicker">先知道边界</p>
+        <h3>手机也能配置和生成</h3>
+        <p>这里可以浏览、搜索已归档聊天，也可以在「助手」页填 Key、选会话与日期、选人格，直接生成 3 条候选。</p>
+        <div class="guide-flow">
+          <span>填写 Key</span>
+          <span>选择会话与日期</span>
+          <span>选择人格</span>
+          <span>生成并复制</span>
+        </div>
+        <p class="guide-note">手机只读取你选中会话和日期范围内的记录，不会预读其他会话正文。</p>
+      </section>
+
+      <section class="guide-step" data-step="1" hidden>
+        <p class="guide-kicker">第 1 步 · 微信接入</p>
+        <h3>在电脑上完成一次接入</h3>
+        <ol class="guide-list">
+          <li>在电脑端打开本应用，按引导安装并启动 Moect。</li>
+          <li>保持微信登录，回到引导页点「我已连接」。</li>
+          <li>检测到密钥后，手机会自动读取微信会话列表。</li>
+        </ol>
+        <p class="guide-note">手机不安装 Moect，也不读取手机微信记录；微信密钥只能由电脑端生成本机缓存。</p>
+      </section>
+
+      <section class="guide-step" data-step="2" hidden>
+        <p class="guide-kicker">第 2 步 · 模型</p>
+        <h3>填 DeepSeek API Key</h3>
+        <ol class="guide-list">
+          <li>打开 DeepSeek 控制台，创建以 <code>sk-</code> 开头的 API Key。</li>
+          <li>回到本页「助手」标签，把 Key 粘贴到输入框。</li>
+          <li>点「保存 Key」，手机端即可直接生成候选。</li>
+          <li>判断和起草共用这一把 Key，不需要再配置第二个服务。</li>
+        </ol>
+        <a class="pf-btn secondary guide-link" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">打开 DeepSeek API Keys</a>
+        <p class="guide-note">Key 只保存在本机归档服务的数据目录，不会出现在聊天记录或页面源码里。</p>
+      </section>
+
+      <section class="guide-step" data-step="3" hidden>
+        <p class="guide-kicker">第 3 步 · 严格范围</p>
+        <h3>只拉取选中的联系人或群</h3>
+        <ol class="guide-list">
+          <li>在「助手」页的会话下拉里选择联系人或群。</li>
+          <li>设置开始和结束日期，结束日期包含当天。</li>
+          <li>点「生成 3 条候选」后才读取该范围内的记录。</li>
+          <li>换会话或日期不会把上一段聊天混进来。</li>
+        </ol>
+        <p class="guide-note">日期按北京时间自然日计算，结束日期包含当天；开始日期不能晚于结束日期。</p>
+      </section>
+
+      <section class="guide-step" data-step="4" hidden>
+        <p class="guide-kicker">第 4 步 · 每会话独立</p>
+        <h3>为会话选择人格</h3>
+        <p>人格只改变「怎么说」，不改变事实、安全边界、候选数量和输出结构。每个会话独立保存。</p>
+        <div class="persona-grid">
+          <article class="persona-card"><b>自然本音</b><span>沿用你平时的用词和句长，不刻意扮演。</span></article>
+          <article class="persona-card"><b>温和共情</b><span>先接住情绪，再给回应，不说教。</span></article>
+          <article class="persona-card"><b>幽默吐槽</b><span>轻松接梗，轻微调侃，点到为止。</span></article>
+          <article class="persona-card"><b>专业简洁</b><span>结论先行，少寒暄，信息密度高。</span></article>
+          <article class="persona-card"><b>严谨分析</b><span>区分事实、推测和条件，避免绝对化。</span></article>
+          <article class="persona-card"><b>耐心导师</b><span>放慢节奏，解释原因，给下一步。</span></article>
+          <article class="persona-card"><b>恋爱暧昧</b><span>仅用于明确恋爱或暧昧关系，真诚不越界。</span></article>
+          <article class="persona-card"><b>正式得体</b><span>适合长辈、老师、上级和正式工作场景。</span></article>
+        </div>
+        <p class="guide-note">在「助手」页选择人格并填写关系、背景；这些设置会保存在本机服务，下次打开仍然有效。</p>
+      </section>
+
+      <section class="guide-step" data-step="5" hidden>
+        <p class="guide-kicker">第 5 步 · 生成与浏览</p>
+        <h3>任一端生成，发送前确认</h3>
+        <ol class="guide-list">
+          <li>手机或电脑都可以点「生成」得到 3 条候选。</li>
+          <li>手机端点「复制」，粘贴到自己检查后再发送。</li>
+          <li>应用不会自动发送，也不会碰转账或红包。</li>
+          <li>以后点顶部问号，可随时重新打开本指引。</li>
+        </ol>
+        <div class="guide-callout">
+          <b>手机访问方式</b>
+          <span>在归档服务 config.json 设置 lan_access=true，重启服务后让手机与电脑连同一 Wi-Fi，打开 http://电脑局域网IP:6296/?token=页面令牌。只在可信网络开启。</span>
+        </div>
+        <p class="guide-note">首次访问只自动显示本指引一次；它保存在浏览器本地，不包含任何聊天内容或密钥。</p>
+      </section>
+    </div>
+
+    <div class="guide-actions">
+      <button id="guide-skip" class="pf-btn ghost" type="button">跳过</button>
+      <span class="guide-spacer"></span>
+      <button id="guide-prev" class="pf-btn secondary" type="button" hidden>上一步</button>
+      <button id="guide-next" class="pf-btn primary" type="button">下一步</button>
+    </div>
+  </dialog>
 
 </body>
 </html>

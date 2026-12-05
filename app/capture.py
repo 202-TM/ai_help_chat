@@ -2,6 +2,7 @@
 """找聊天窗口 + Windows Graphics Capture 盯着它 + 从帧里定位消息区。帧全程内存，绝不落盘。"""
 import ctypes
 import os
+import re
 import time
 from ctypes import wintypes
 
@@ -76,6 +77,43 @@ def find_chat_hwnd(want=None):
     raise RuntimeError("没找到聊天窗口，开着吗？")
 
 
+def find_conversation_hwnd(title_match: str):
+    """Find the foreground-style top-level QQ/WeChat window whose title matches a conversation name."""
+    clean = " ".join(str(title_match or "").strip().split())
+    if not clean:
+        return None
+    k32 = ctypes.windll.kernel32
+    found = []
+
+    def exe_of(pid):
+        handle = k32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return ""
+        buf, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint(1024)
+        ok = k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+        k32.CloseHandle(handle)
+        return os.path.basename(buf.value).lower() if ok else ""
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def callback(hwnd, _):
+        if not u32.IsWindowVisible(hwnd):
+            return True
+        pid = ctypes.c_ulong()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        app = chatapps.by_exe(exe_of(pid.value))
+        if not app:
+            return True
+        buf = ctypes.create_unicode_buffer(256)
+        u32.GetWindowTextW(hwnd, buf, 256)
+        title = " ".join(buf.value.strip().split())
+        if title == clean or title.startswith(clean):
+            found.append((hwnd, title))
+        return True
+
+    u32.EnumWindows(callback, 0)
+    return found[0][0] if found else None
+
+
 def find_wechat_hwnd():
     """老名字：只返回 hwnd，给还没改过来的调用方用。"""
     return find_chat_hwnd()[0]
@@ -112,7 +150,11 @@ def _qq_chat_area(full, header_h=60):
         if counts[best] / len(pane) > 0.9 and np.abs(colors[best].astype(int) - bg).sum() > 6:
             candidates.append((counts[best] / len(pane), x))
     if not candidates:
-        return None
+        # A detached QQ conversation has no roster/sidebar divider.
+        # Require a separate composer below the detected message pane; a blank
+        # roster-shaped rectangle must not be mistaken for a detached chat.
+        detached = chat_area(full, header_h, layout="generic")
+        return detached if detached and H*.4 < detached[3] < H-70 else None
     x0 = max(candidates)[1] + 1
 
     col = isbg[H // 4: H * 3 // 4].mean(0)
@@ -174,11 +216,13 @@ class Capture:
     """WGC 盯窗口。采集线程只做「跟上一帧比」；settled() 在画面停稳后交出整帧，中间帧（滚动动画、
     新消息滑入的半截气泡）全跳过。动图表情永远停不稳，所以最多等 max_wait 秒照样交。"""
 
-    def __init__(self, hwnd, settle=0.25, max_wait=1.0, layout="generic"):
+    def __init__(self, hwnd, settle=0.25, max_wait=1.0, layout="generic", frame_guard=None, keep_unrecognized=False):
         from windows_capture import WindowsCapture
 
         self.settle, self.max_wait = settle, max_wait
         self.layout = layout
+        self.frame_guard = frame_guard
+        self.keep_unrecognized = keep_unrecognized
         self.shape = self.area = self.last = self.pending = None
         self.t = self.t0 = 0.0
         # 包装层默认 cursor_capture=True，会去调 SetIsCursorCaptureEnabled。
@@ -190,12 +234,20 @@ class Capture:
         self.ctl = cap.start_free_threaded()
 
     def on_frame_arrived(self, frame, control):
+        if self.frame_guard is not None and not self.frame_guard():
+            self.last = self.pending = None
+            return
         full = np.ascontiguousarray(frame.frame_buffer[:, :, :3][:, :, ::-1])  # BGRA → RGB；缓冲区回调后就没了，必须拷
         if full.max() == 0:
             return
         if self.area is None or full.shape != self.shape:
             self.shape, self.area = full.shape, chat_area(full, layout=self.layout)
         if self.area is None:
+            if self.keep_unrecognized:
+                now = time.perf_counter()
+                if self.pending is None:
+                    self.t0 = now
+                self.pending, self.t = full, now
             return
         x0, y0, x1, y1 = self.area[:4]  # 拿上一次的消息区做 diff 就够了，光标闪烁在输入框里，不算变化
         # ponytail: diff 不含头部——公告条会滚动，带上它就永远停不稳。切会话时消息区必然也变，照样出帧。

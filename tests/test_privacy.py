@@ -1,5 +1,4 @@
 from core import engine
-from core.jev_client import JevError
 from core.privacy import redact_dossier, redact_messages, redact_text
 
 
@@ -31,9 +30,6 @@ def test_engine_redacts_before_calling_models(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     seen = {}
 
-    def no_jev(*args, **kwargs):
-        raise JevError("no jev")
-
     def fake_judge(state, questions, spec, base_url, model, timeout, api_key=None):
         seen["state"] = state
         return {"answers": {}, "usage": {}}
@@ -44,7 +40,6 @@ def test_engine_redacts_before_calling_models(monkeypatch):
         seen["reply_to"] = kwargs.get("reply_to")
         return ["收到"]
 
-    monkeypatch.setattr(engine, "ask", no_jev)
     monkeypatch.setattr(engine, "_judge_llm", fake_judge)
     monkeypatch.setattr(engine, "draft_candidates", fake_draft)
     out = engine.analyze(

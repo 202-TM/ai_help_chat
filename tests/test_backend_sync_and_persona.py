@@ -232,6 +232,7 @@ def test_three_way_scene_routing_and_full_outbound_pii_redaction(monkeypatch):
 
 def test_catalog_search_persona_cas_and_outbound_summary_redaction(monkeypatch, tmp_path):
     from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import Qt
     qapp = QApplication.instance() or QApplication([])
 
     db_dir = tmp_path / "data"
@@ -319,6 +320,16 @@ def test_catalog_search_persona_cas_and_outbound_summary_redaction(monkeypatch, 
         ])
         ov.searchEdit.setText("张导师")
         assert ov.searchCard.isVisible() and ov.searchList.count() == 2
+        assert ov.chatBox.count() == 2
+        ov.platformFilter.setCurrentIndex(2)
+        assert ov.searchList.count() == 1 and not ov.searchList.item(0).flags() & Qt.ItemIsEnabled
+        assert ov.chatBox.count() == 0
+        ov.platformFilter.setCurrentIndex(1)
+        assert ov.searchList.count() == 2
+        assert ov.chatBox.count() == 2
+        ov.platformFilter.setCurrentIndex(0)
+        assert ov.searchList.count() == 2
+        assert ov.chatBox.count() == 2
         # Move selection to row 1 and verify catalog refresh preserves row 1 instead of snapping back to row 0 (P1-19)
         ov.searchList.setCurrentRow(1)
         ov._on_catalog_updated(2)

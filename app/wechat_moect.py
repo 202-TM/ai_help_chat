@@ -443,7 +443,7 @@ class MoectReader:
                 self.snapshot_dir = snaps[0][1]
         except OSError:
             pass
-        cache_parent = self.root / "jev-live-cache"
+        cache_parent = self.root / "live-cache"
         self._sweep_stale_cache_dirs(cache_parent)
         self.cache_dir = cache_parent / f"{self.archive_dir.name}_pid{os.getpid()}"
         try:

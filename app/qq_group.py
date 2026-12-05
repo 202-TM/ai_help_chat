@@ -16,16 +16,20 @@ from PySide6.QtCore import QByteArray, QDate, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxy, QNetworkRequest
 from PySide6.QtWidgets import (
-    QDateEdit, QDialog, QHBoxLayout, QLabel, QMessageBox, QScrollArea, QTextBrowser, QVBoxLayout, QWidget,
+    QDateEdit, QDialog, QHBoxLayout, QGridLayout, QLabel, QProgressBar, QScrollArea, QTextBrowser,
+    QVBoxLayout, QWidget,
 )
-from qfluentwidgets import PlainTextEdit
 
 from app.chatapps import (
-    ARCHIVED_GROUP_CHAT, ARCHIVED_GROUP_SUFFIX, ARCHIVED_PRIVATE_SUFFIX,
+    ARCHIVED_GROUP_SUFFIX, ARCHIVED_PRIVATE_SUFFIX,
     WECHAT_GROUP_SUFFIX, WECHAT_PRIVATE_SUFFIX,
 )
-from app import ui_theme as ui
+from app import activity, settings, ui_theme as ui
+from core.live_context import context_windows, merge_messages, has_new_incoming
+from qfluentwidgets import CheckBox, ComboBox
 from app.wechat_moect import MoectReader
+from app.window_receiver import WindowReceiver
+from app.session_store import SessionStore
 from services.qq_chat_archive.scope import date_bounds
 
 _IMAGE_TAG_RE = re.compile(r"\[图片#(\d+)\]")
@@ -249,6 +253,7 @@ def _enrich_qq_rows_readonly(db: sqlite3.Connection, rows: list[dict], account: 
 
 class QQGroupPane(QWidget):
     snapshot_changed = Signal()
+    reply_settings_changed = Signal(str)
     conversation_synced = Signal(str, list, bool)  # (title, rows, has_new_incoming)
     fetch_finished = Signal(str, list, bool)       # (title, rows, ok) — always fires on fetch completion
     conversations_listed = Signal(list)            # [recent_title, ...] (capped for fast ComboBox)
@@ -278,13 +283,10 @@ class QQGroupPane(QWidget):
         self.timer.timeout.connect(self.refresh)
 
         self.polling = False
-        self.sending = False
-        self.online = False
         self.archive_online = False
         self.archive_source_online = False
         self._last_autostart_at = -999.0
         self.messages = None
-        self.settings = None  # jev_group send settings (optional)
         self.archive_base = None
         self.archive_token = None
         self.account = ""
@@ -292,8 +294,18 @@ class QQGroupPane(QWidget):
 
         self._active_title = ""
         self._scope_revision = 0
+        self._import_revision = None
         self._scope_ready = False
         self._range_bounds = None
+        self._listen_from = None
+        self._context_from = None
+        self._window_rows = []
+        self._session_store = SessionStore(Path(settings._CONFIG).parent / "data" / "session-context.sqlite3")
+        self._window_mode = False
+        self._window_status = ""
+        self._window_receiver = WindowReceiver(self)
+        self._window_receiver.messages.connect(self._on_window_messages)
+        self._window_receiver.status.connect(self._on_window_status)
         self._selection_remote_ready = False
         self._selection_syncing = None
         self._selection_client = uuid.uuid4().hex
@@ -315,6 +327,9 @@ class QQGroupPane(QWidget):
         self._active_sync_inflight = False
         self._qq_local_polling = False
         self._qq_local_stamp = None
+        self._activity_qq_count = -1
+        self._activity_qcat_count = -1
+        self._activity_wechat_count = -1
 
         self._ocr_cache = {}           # attachment_id -> str
         self._ocr_pending = set()
@@ -338,6 +353,7 @@ class QQGroupPane(QWidget):
         self._moect_signal.msgs_ready.connect(self._on_moect_messages)
 
         self.status = QLabel("正在连接 QQ 归档…")
+        self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.history = QTextBrowser()
         self.history.setAccessibleName("QQ 归档聊天记录")
@@ -345,53 +361,61 @@ class QQGroupPane(QWidget):
         self.history.setOpenLinks(False)
         self.history.anchorClicked.connect(self.open_image)
 
-        self.send_box = QWidget()
-        send_layout = QVBoxLayout(self.send_box)
-        send_layout.setContentsMargins(0, 0, 0, 0)
-        send_layout.setSpacing(6)
-        self.editor = PlainTextEdit()
-        self.editor.setAccessibleName("群消息正文")
-        self.editor.setPlaceholderText("输入要发到群里的文字")
-        self.editor.setMinimumHeight(64)
-        self.editor.setMaximumHeight(100)
-        self.editor.textChanged.connect(self.update_send_button)
-        self.feedback = QLabel()
-        self.feedback.setWordWrap(True)
-        self.feedback.setTextFormat(Qt.TextFormat.PlainText)
-        self.send_button = ui.make_button("primary", "发送到群")
-        self.send_button.clicked.connect(self.confirm_send)
-        self.send_button.setEnabled(False)
-        actions = QHBoxLayout()
-        actions.addStretch()
-        actions.addWidget(self.send_button)
-        send_layout.addWidget(self.editor)
-        send_layout.addWidget(self.feedback)
-        send_layout.addLayout(actions)
+        self.importProgressNote = QLabel("")
+        self.importProgressNote.hide()
+        self.importProgressBar = QProgressBar()
+        self.importProgressBar.setRange(0, 0)
+        self.importProgressBar.setTextVisible(False)
+        self.importProgressBar.setFixedHeight(4)
+        self.importProgressBar.hide()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.status)
-        range_row = QHBoxLayout()
-        self.dateFrom = QDateEdit(QDate.currentDate().addDays(-30))
+        layout.addWidget(self.importProgressNote)
+        layout.addWidget(self.importProgressBar)
+        range_row = QGridLayout()
+        self.dateFrom = QDateEdit(QDate.currentDate().addDays(-max(0, settings.range_days() - 1)))
         self.dateTo = QDateEdit(QDate.currentDate())
-        for editor, label in ((self.dateFrom, "开始日期"), (self.dateTo, "结束日期")):
+        for row, (editor, label) in enumerate(((self.dateFrom, "开始日期"), (self.dateTo, "结束日期"))):
             editor.setDisplayFormat("yyyy-MM-dd")
             editor.setCalendarPopup(True)
             editor.setFixedWidth(142)
             editor.setAccessibleName(label)
             editor.dateChanged.connect(self._invalidate_range)
-            range_row.addWidget(QLabel(label))
-            range_row.addWidget(editor)
-        range_row.addStretch(1)
+            range_row.addWidget(QLabel(label), row, 0)
+            range_row.addWidget(editor, row, 1)
+        range_row.setColumnStretch(2, 1)
         self.pullButton = ui.make_button("primary", "拉取所选会话")
         self.pullButton.clicked.connect(self.pull_selected)
         layout.addLayout(range_row)
+        self.listenCheck = CheckBox("持续接收所选会话的新消息")
+        self.listenCheck.setToolTip("确认日期后点击拉取，开始接收该会话后续的新消息")
+        self.listenCheck.setChecked(True)
+        self.listenCheck.toggled.connect(self._invalidate_range)
+        layout.addWidget(self.listenCheck)
+        self.replyMode = ComboBox()
+        self.replyMode.addItems(["生成方式：跟随全局设置", "生成方式：手动生成", "生成方式：收到新消息自动生成"])
+        self.replyMode.setAccessibleName("当前会话的回复生成方式")
+        self.replyMode.currentIndexChanged.connect(self._save_reply_mode)
+        layout.addWidget(self.replyMode)
+        self.contextCount = ComboBox()
+        self.contextCount.addItems([f"每次参考最近 {value} 条消息" for value in range(3, 31)])
+        self.contextCount.setCurrentIndex(settings.context() - 3)
+        self.contextCount.setAccessibleName("当前会话的上下文消息条数")
+        self.contextCount.currentIndexChanged.connect(lambda _: self._save_reply_mode(self.replyMode.currentIndex()))
+        layout.addWidget(self.contextCount)
+        self.listenStatus = QLabel("先选择会话；历史日期只控制初始上下文，新消息会继续加入同一会话。")
+        self.listenStatus.setWordWrap(True)
+        layout.addWidget(self.listenStatus)
         pull_row = QHBoxLayout()
+        self.shareButton = ui.make_button("secondary", "共享会话与配置")
+        self.shareButton.clicked.connect(self._open_share)
+        pull_row.addWidget(self.shareButton)
         pull_row.addStretch(1)
         pull_row.addWidget(self.pullButton)
         layout.addLayout(pull_row)
         layout.addWidget(self.history, 1)
-        layout.addWidget(self.send_box)
 
         try:
             config = json.loads(archive_config.read_text(encoding="utf-8-sig"))
@@ -403,25 +427,6 @@ class QQGroupPane(QWidget):
             if self.account and 1 <= arch_port <= 65535 and _is_valid_secret(ui_token):
                 self.archive_base = f"http://127.0.0.1:{arch_port}"
                 self.archive_token = ui_token
-            group = config.get("jev_group")
-            if self.account and isinstance(group, dict):
-                port = int(group.get("port") or 0)
-                gtok = str(group.get("token") or "").strip()
-                gid = str(group.get("id") or "").strip()
-                if 1 <= port <= 65535 and _is_valid_secret(gtok) and gid.isdigit():
-                    self.settings = group
-                    self.base = f"http://127.0.0.1:{port}/api/jev-group"
-                    scope = ("qq", self.account, "group", gid)
-                    self._title_by_scope[scope] = ARCHIVED_GROUP_CHAT
-                    self._meta_by_title[ARCHIVED_GROUP_CHAT] = _populate_search_index(ARCHIVED_GROUP_CHAT, {
-                        "platform": "qq",
-                        "account": self.account,
-                        "kind": "group",
-                        "peer": gid,
-                        "peer_uin": gid,
-                        "display_name": str(group.get("name") or "置顶群聊"),
-                        "can_send": True,
-                    })
         except (OSError, ValueError, TypeError, KeyError):
             pass
 
@@ -445,7 +450,7 @@ class QQGroupPane(QWidget):
 
     @property
     def configured(self) -> bool:
-        has_qq = bool(self.archive_base or self.settings or (self.account and self.archive_db_path.is_file()))
+        has_qq = bool(self.archive_base or (self.account and self.archive_db_path.is_file()))
         return bool(has_qq or self.moect.configured)
 
     def profile_key_for(self, title: str) -> str | None:
@@ -457,6 +462,10 @@ class QQGroupPane(QWidget):
         kind = str(meta.get("kind") or "private")
         peer = str(meta.get("peer") or "")
         return f"{plat}:{acct}:{kind}:{peer}" if peer else None
+
+    def display_name_for(self, title: str) -> str:
+        meta = self._meta_by_title.get(title) or {}
+        return str(meta.get("display_name") or "").strip()
 
     def known_names_for(self, title: str) -> list[str]:
         source = self._cached_msgs.get(title)
@@ -488,6 +497,7 @@ class QQGroupPane(QWidget):
         return len(self._meta_by_title)
 
     def force_refresh_catalog(self):
+        activity.log("目录", "手动刷新微信与 QQ 会话列表（只读列表）", level="busy")
         self._qq_catalog_ticks = 0
         self._qq_local_stamp = None
         self._moect_catalog_loaded = False
@@ -642,12 +652,17 @@ class QQGroupPane(QWidget):
             "known_names": dossier_names,
         }
 
-    def search_conversations(self, query: str = "", limit: int = 30) -> list[dict]:
+    def search_conversations(self, query: str = "", limit: int = 30, platform: str = "all") -> list[dict]:
         """Search all cached QQ + WeChat conversations in memory with multi-keyword & pinyin ranking."""
         q = " ".join((query or "").strip().lower().split())
         tokens = q.split() if q else []
+        platform_filter = str(platform or "all").strip().lower()
+        if platform_filter not in ("all", "qq", "wechat"):
+            platform_filter = "all"
         scored = []
         for title, meta in self._meta_by_title.items():
+            if platform_filter != "all" and str(meta.get("platform") or "qq") != platform_filter:
+                continue
             if "search_blob" not in meta:
                 _populate_search_index(title, meta)
             last_ts = int(meta.get("last_ts") or 0)
@@ -691,6 +706,20 @@ class QQGroupPane(QWidget):
             self.refresh()
             self.timer.start()
 
+    def rescan_wechat_source(self) -> bool:
+        """Reload Moect after the user connected WeChat, then refresh the catalog."""
+        reader = MoectReader(self._moect_root)
+        if not reader.configured:
+            reader.close()
+            return False
+        self.moect.close()
+        self.moect = reader
+        self._moect_catalog_loaded = False
+        self._moect_bootstrapped = False
+        self._activity_wechat_count = -1
+        self.start_background_sync()
+        return True
+
     def set_active_chat(self, title: str):
         if not title:
             self._invalidate_range()
@@ -701,17 +730,144 @@ class QQGroupPane(QWidget):
             return
         self._active_title = title
         self._invalidate_range()
+        self.replyMode.blockSignals(True)
+        mode = settings.session_reply_mode(self.profile_key_for(title))
+        self.replyMode.setCurrentIndex(("inherit", "manual", "auto").index(mode) if mode in ("inherit", "manual", "auto") else 0)
+        self.replyMode.blockSignals(False)
+        self.contextCount.blockSignals(True)
+        self.contextCount.setCurrentIndex(settings.session_context(self.profile_key_for(title)) - 3)
+        self.contextCount.blockSignals(False)
         meta = self._meta_by_title[title]
-        self.send_box.setVisible(bool(meta.get("can_send") and self.settings))
+        activity.log("选择", f"已选择「{meta['display_name']}」，等待设置日期后拉取")
         self.status.setText(f"已选择「{meta['display_name']}」，设置起止日期后点击拉取")
 
     def selection_token(self):
         return (self._active_title, self._scope_revision, self._range_bounds) if self._scope_ready else None
 
+    def _open_share(self):
+        from app.session_share import SessionShareDialog
+        SessionShareDialog(self).exec()
+
+    def transfer_packet(self):
+        from core.session_transfer import normalize_packet, SCHEMA
+        title = self._active_title
+        if not self._scope_ready or title not in self._meta_by_title:
+            raise ValueError('请先选择会话并确认拉取范围')
+        key = self.profile_key_for(title)
+        profile = settings.profile_of(title, profile_key=key)
+        meta = self._meta_by_title[title]
+        rows = self._session_store.messages(key, history=self._range_bounds, live_from=self._context_from)
+        rows = merge_messages([rows, self._cached_msgs.get(title, [])], limit=500, profile=key)
+        rows = [dict(id=str(r['id']), ts=r['ts'], mine=bool(r.get('mine')), sender=r.get('sender', ''), text=r.get('text', ''))
+                for r in rows if r.get('text') and not r.get('revoked')]
+        return normalize_packet(dict(schema=SCHEMA, session=dict(name=meta['display_name'], platform=meta['platform'], profile=key,
+            date_from=self.dateFrom.date().toString('yyyy-MM-dd'), date_to=self.dateTo.date().toString('yyyy-MM-dd'),
+            persona=profile['persona'], relation=profile['relation'], style=profile['my_tone'],
+            context=settings.session_context(key), auto=settings.session_auto(key), context_from=self._context_from or 0), messages=rows))
+
+    def apply_transfer(self, packet, expected_key):
+        from core.session_transfer import normalize_packet
+        import hashlib
+        packet = normalize_packet(packet)
+        title = self._active_title
+        if not expected_key or expected_key != self.profile_key_for(title):
+            raise ValueError('接收对象已变化，请关闭后重新打开共享窗口')
+        source = packet['session']
+        if source['platform'] != self._meta_by_title[title]['platform']:
+            raise ValueError('接收对象的平台不匹配')
+        rows = [dict(row, id=row['id'] if row['id'].startswith('shared:') else 'shared:' + hashlib.sha256((source['profile'] + ':' + row['id']).encode()).hexdigest()) for row in packet['messages']]
+        self._invalidate_range()
+        for editor, value in ((self.dateFrom, source['date_from']), (self.dateTo, source['date_to'])):
+            editor.blockSignals(True)
+            editor.setDate(QDate.fromString(value, 'yyyy-MM-dd'))
+            editor.blockSignals(False)
+        self.listenCheck.setChecked(False)
+        bounds = date_bounds(source['date_from'], source['date_to'])
+        self._session_store.append(expected_key, rows)
+        self._session_store.remember_scope(expected_key, bounds, source['context_from'] or None)
+        settings.save_profile(title, background=settings.profile_of(title, profile_key=expected_key)['background'], relation=source['relation'], my_tone=source['style'], persona=source['persona'], profile_key=expected_key)
+        settings.save_session_reply(expected_key, 'manual', source['context'])
+        self.replyMode.blockSignals(True)
+        self.replyMode.setCurrentIndex(1)
+        self.replyMode.blockSignals(False)
+        self.contextCount.blockSignals(True)
+        self.contextCount.setCurrentIndex(source['context'] - 3)
+        self.contextCount.blockSignals(False)
+        self._range_bounds, self._scope_ready = bounds, True
+        self._context_from = source['context_from'] or None
+        self._window_rows = self._session_store.messages(expected_key, history=bounds, live_from=self._context_from, limit=60)
+        self._cached_msgs[title] = merge_messages([self._window_rows], profile=expected_key)
+        self.render_messages(self._cached_msgs[title], self._meta_by_title[title])
+        self.reply_settings_changed.emit(title)
+        self.conversation_synced.emit(title, self.transcript_for(title), False)
+        self.status.setText('已导入上下文；监听与自动生成已暂停，请检查后再开启')
+
+    def _save_reply_mode(self, index):
+        key = self.profile_key_for(self._active_title)
+        if not key:
+            return
+        try:
+            settings.save_session_reply(key, ("inherit", "manual", "auto")[index], self.contextCount.currentIndex() + 3)
+            self._update_listen_status()
+            self.reply_settings_changed.emit(self._active_title)
+        except (OSError, ValueError):
+            self.status.setText("生成方式未保存，请重试")
+
+    def _update_listen_status(self):
+        if not self._scope_ready or self._listen_from is None:
+            self.listenStatus.setText("未监听新消息；确认日期和选项后点击拉取生效。")
+        elif self._window_mode:
+            self.listenStatus.setText(self._window_status or "正在准备接收所选 QQ 窗口的新消息…")
+        elif self._meta_by_title.get(self._active_title, {}).get("platform") == "qq" and not self.archive_source_online:
+            self.listenStatus.setText("QQ 新消息接收尚未启动，请重新拉取以连接所选窗口。")
+        else:
+            self.listenStatus.setText("正在监听所选会话 · 新消息加入当前 session · 自动生成：" +
+                                      ("开" if settings.session_auto(self.profile_key_for(self._active_title)) else "关"))
+
+    def _on_window_status(self, title, revision, state, message):
+        if self._stopping or title != self._active_title or revision != self._scope_revision or not self._window_mode:
+            return
+        self._window_status = message
+        self._update_listen_status()
+        activity.log("QQ 窗口", message, level="success" if state == "listening" else "warning")
+
+    def _on_window_messages(self, title, revision, rows):
+        if (self._stopping or title != self._active_title or revision != self._scope_revision
+                or not self._scope_ready or not self._window_mode or self._listen_from is None):
+            return
+        valid = [row for row in rows if isinstance(row, dict) and row.get("source") == "qq_window"
+                 and isinstance(row.get("ts"), int) and self._listen_from <= row['ts'] <= int(time.time()) + 5
+                 and row.get("id") and isinstance(row.get("text"), str) and row['text'].strip()]
+        if not valid:
+            return
+        try:
+            self._session_store.append(self.profile_key_for(title), valid)
+        except (OSError, sqlite3.Error):
+            self._window_status = "收到新文字，但本地保存失败；当前仍可生成，重启后可能无法恢复本次消息。"
+            self._update_listen_status()
+        old = self._cached_msgs.get(title, [])
+        self._window_rows = merge_messages([self._window_rows, valid], limit=60, profile=self.profile_key_for(title))
+        combined = merge_messages([old, self._window_rows], profile=self.profile_key_for(title))
+        if combined == old:
+            return
+        self._cached_msgs[title] = combined
+        self.render_messages(combined, self._meta_by_title[title])
+        incoming = has_new_incoming(old, combined, self._listen_from, profile=self.profile_key_for(title))
+        self.conversation_synced.emit(title, self.transcript_for(title), incoming)
+        activity.log("QQ 窗口", f"所选会话收到 {len(valid)} 条新文字（不记录正文）", level="success")
+
     def _invalidate_range(self, *_):
+        self._window_receiver.stop()
+        self._window_rows = []
+        self._window_mode = False
+        self._window_status = ""
         self._scope_revision += 1
+        self._import_revision = None
+        self._finish_import_ui()
         self._scope_ready = False
         self._range_bounds = None
+        self._listen_from = None
+        self._context_from = None
         self._selection_remote_ready = False
         self._selection_syncing = None
         self._fetching_titles.clear()
@@ -720,6 +876,8 @@ class QQGroupPane(QWidget):
         self._failed_fetches.clear()
         self.messages = None
         self.history.clear()
+        if hasattr(self, "listenStatus"):
+            self._update_listen_status()
         self.status.setText("请确认联系人/群及起止日期，再点击拉取")
         if self._active_title:
             self.conversation_synced.emit(self._active_title, [], False)
@@ -737,11 +895,39 @@ class QQGroupPane(QWidget):
         self._invalidate_range()
         self._range_bounds = bounds
         self._scope_ready = True
+        self._listen_from = int(time.time()) if self.listenCheck.isChecked() else None
+        try:
+            self._context_from = self._session_store.live_start(self.profile_key_for(self._active_title), bounds) or self._listen_from
+            self._session_store.remember_scope(self.profile_key_for(self._active_title), bounds, self._context_from)
+            self._window_rows = self._session_store.messages(self.profile_key_for(self._active_title),
+                history=bounds, live_from=self._context_from, limit=60)
+        except (OSError, sqlite3.Error):
+            self._window_rows = []
+        self._update_listen_status()
         self._scope_revision += 1
+        activity.log(
+            "拉取",
+            f"按范围读取「{self._meta_by_title[self._active_title]['display_name']}」"
+            f" · {self.dateFrom.date().toString('yyyy-MM-dd')} 至 {self.dateTo.date().toString('yyyy-MM-dd')}",
+            level="busy",
+        )
         self.status.setText("正在拉取所选会话及日期范围内的消息…")
+        meta = self._meta_by_title[self._active_title]
+        if meta.get("platform") == "qq" and self._listen_from is not None and not self.archive_source_online:
+            self._window_mode = True
+            try:
+                self._window_receiver.start(self._active_title, self._scope_revision, meta,
+                                            [dict(row) for row in self._meta_by_title.values()])
+            except Exception as exc:
+                self._window_status = f"QQ 窗口接收未启动（{type(exc).__name__}），可以重新拉取重试。"
+            self._update_listen_status()
         if self._meta_by_title[self._active_title].get("platform") == "qq" and self.archive_base:
+            self.importProgressNote.setText("")
+            self.importProgressBar.show()
             self._sync_selection()
         else:
+            self.importProgressNote.setText("")
+            self.importProgressBar.hide()
             self._fetch_conversation_messages(self._active_title)
 
     def _sync_selection(self):
@@ -753,6 +939,7 @@ class QQGroupPane(QWidget):
         if self._scope_ready and meta.get("platform") == "qq":
             payload.update({key: meta[key] for key in ("kind", "peer", "account")})
             payload.update(clear=False, peer_uin=meta.get("peer_uin", meta["peer"]),
+                           listen=self._listen_from is not None and not self._window_mode,
                            date_from=self.dateFrom.date().toString("yyyy-MM-dd"),
                            date_to=self.dateTo.date().toString("yyyy-MM-dd"))
         self._selection_syncing = revision
@@ -778,6 +965,10 @@ class QQGroupPane(QWidget):
         if not self.archive_base or revision != self._scope_revision or self._stopping:
             return
 
+        self._import_progress_total = 0
+        self._import_revision = revision
+        self.status.setText("正在准备 QQ 历史导入…")
+
         def finished(code, data):
             if revision != self._scope_revision or self._stopping:
                 return
@@ -789,8 +980,12 @@ class QQGroupPane(QWidget):
                 if state.get("state") in ("started", "already_importing"):
                     self.status.setText("正在按所选会话和日期导入 QQ 历史，完成后自动刷新…")
                     QTimer.singleShot(1000, lambda: self._poll_scoped_import(title, revision))
-                elif state.get("reason") == "snapshot_not_configured":
-                    self.status.setText("未配置 QQ 历史快照，仅显示已归档与实时消息")
+                else:
+                    self._import_revision = None
+                    if state.get("reason") == "snapshot_not_configured":
+                        self.status.setText("未配置 QQ 历史快照，仅显示已归档与实时消息")
+            else:
+                self._import_revision = None
             self._fetch_conversation_messages(title, sync_live=self._selection_remote_ready)
 
         self._http(self.archive_base + "/api/import-selection",
@@ -805,6 +1000,7 @@ class QQGroupPane(QWidget):
                 return
             importing = False
             last = {}
+            body = {}
             if code == 200:
                 try:
                     body = json.loads(bytes(data))
@@ -812,9 +1008,14 @@ class QQGroupPane(QWidget):
                     last = body.get("last") or {}
                 except (ValueError, AttributeError):
                     pass
+                progress = body.get("progress") or {}
+                if progress:
+                    self.show_import_progress(progress)
             if importing:
                 QTimer.singleShot(1000, lambda: self._poll_scoped_import(title, revision))
                 return
+            self._import_revision = None
+            self._finish_import_ui()
             if last.get("ok"):
                 self._fetch_conversation_messages(title, sync_live=self._selection_remote_ready)
             elif last.get("reason"):
@@ -823,6 +1024,28 @@ class QQGroupPane(QWidget):
         self._http(self.archive_base + "/api/import-status",
                    self.archive_token, finished)
 
+    def show_import_progress(self, progress: dict):
+        """Apply a real import progress snapshot while messages are being pulled."""
+        total = max(0, int(progress.get("total") or 0))
+        processed = min(max(0, int(progress.get("processed") or 0)), total) if total else 0
+        running = progress.get("state") == "running"
+        self.importProgressNote.show()
+        self.importProgressBar.show()
+        if total > 0:
+            if self.importProgressBar.maximum() != total:
+                self.importProgressBar.setRange(0, total)
+            self.importProgressBar.setValue(processed if running else total)
+            if running:
+                self.importProgressNote.setText(f"QQ 历史导入 {processed}/{total} 条")
+                return
+            self.importProgressNote.setText(f"QQ 历史导入完成 {total} 条")
+        else:
+            if running:
+                self.importProgressBar.setRange(0, 0)
+                self.importProgressNote.setText("正在按所选会话和日期导入 QQ 历史…")
+                return
+            self.importProgressNote.setText("")
+
     def _request_matches(self, title, request):
         return (title == self._active_title and not self._stopping and
                 (not isinstance(request, dict) or request.get("scope") == self._scope_revision))
@@ -830,6 +1053,7 @@ class QQGroupPane(QWidget):
     def match_window_title(self, win_title: str, proc_name: str = "") -> str | None:
         """Match a foreground QQ/WeChat window title against known archived conversations."""
         clean = re.sub(r"\s*[（(]\d+[)）]\s*$", "", (win_title or "").strip())
+        clean = " ".join(clean.split())
         if not clean or clean in ("QQ", "腾讯QQ", "微信", "WeChat", "图片查看器"):
             return None
         proc = (proc_name or "").strip().lower()
@@ -872,6 +1096,7 @@ class QQGroupPane(QWidget):
         if self._stopping:
             return
         self._stopping = True
+        self._window_receiver.stop()
         self.timer.stop()
         self._ocr_pool.shutdown(wait=False, cancel_futures=True)
         self._qq_local_pool.shutdown(wait=False, cancel_futures=True)
@@ -911,15 +1136,12 @@ class QQGroupPane(QWidget):
 
         reply.finished.connect(finished)
 
-    def request(self, path, callback, payload=None):
-        if not self.settings:
-            callback(503, QByteArray())
-            return
-        self._http(self.base + path, self.settings["token"], callback, payload)
-
     def refresh(self):
         if not self.configured or self._stopping:
             return
+        if self._scope_ready and self._listen_from is not None:
+            self._update_listen_status()
+            self._fetch_conversation_messages(self._active_title, incoming=True)
         if self._scope_ready and self.archive_base and not self._selection_remote_ready:
             self._sync_selection()
         if (self._scope_ready and self._active_title in self._failed_fetches
@@ -949,14 +1171,14 @@ class QQGroupPane(QWidget):
                 )
             else:
                 self._qq_catalog_ticks -= 1
-            if self.settings and self._active_title == ARCHIVED_GROUP_CHAT:
-                self._http(f"http://127.0.0.1:{self.settings['port']}/health", self.settings["token"], self._on_bridge_health)
             self._qq_health_ticks -= 1
             if self.archive_online and (not self.archive_source_online or self._qq_health_ticks <= 0):
                 self._qq_health_ticks = 3
                 self._http(f"{self.archive_base}/health", self.archive_token, self._on_archive_health)
                 active_meta = self._meta_by_title.get(self._active_title, {})
                 if (
+                    self._scope_ready
+                    and
                     self.archive_source_online
                     and active_meta.get("platform") == "qq"
                     and not self._active_sync_inflight
@@ -972,9 +1194,6 @@ class QQGroupPane(QWidget):
                     )
         elif self.account and self.archive_db_path.is_file():
             self._schedule_qq_local_poll()
-        elif self.settings and self._scope_ready and self._active_title == ARCHIVED_GROUP_CHAT:
-            self.polling = True
-            self.request("", self.refreshed)
 
     def _poll_moect_worker(self, include_snapshot: bool = False):
         try:
@@ -1043,26 +1262,14 @@ class QQGroupPane(QWidget):
             reverse=True,
         )
         ordered = [t for t, _ in items[:_RECENT_DROPDOWN_LIMIT]]
-        if ARCHIVED_GROUP_CHAT in self._meta_by_title and ARCHIVED_GROUP_CHAT not in ordered:
-            ordered.insert(0, ARCHIVED_GROUP_CHAT)
         self.catalog_updated.emit(len(self._meta_by_title))
         if ordered:
             self.conversations_listed.emit(ordered)
 
-    def _on_bridge_health(self, code, data):
-        if code in (None, 0):
-            self._ensure_archive_service_running(bridge_only=True)
-            return
-        if code == 200:
-            try:
-                body = json.loads(bytes(data))
-                self.online = bool(body.get("source_connected"))
-                self.update_send_button()
-            except ValueError:
-                pass
-
     def _on_archive_health(self, code, data):
         if code != 200:
+            if self.archive_source_online:
+                activity.log("归档", "本地归档服务未响应，界面改用本地数据库只读", level="warning")
             self.archive_source_online = False
             return
         try:
@@ -1072,7 +1279,13 @@ class QQGroupPane(QWidget):
         connected = bool(body.get("source_connected"))
         was_connected = self.archive_source_online
         self.archive_source_online = connected
-        if connected and not was_connected:
+        if connected != was_connected:
+            activity.log(
+                "归档",
+                "本地归档服务已连接" if connected else "归档服务在线，但 QQ 抓取源未连接",
+                level="success" if connected else "warning",
+            )
+        if connected and not was_connected and self._scope_ready:
             meta = self._meta_by_title.get(self._active_title, {})
             if meta.get("platform") == "qq":
                 self._fetch_conversation_messages(self._active_title, sync_live=True)
@@ -1085,11 +1298,11 @@ class QQGroupPane(QWidget):
             body = json.loads(bytes(data))
         except ValueError:
             return
-        if isinstance(body, dict) and int(body.get("added") or 0) > 0:
+        if self._scope_ready and isinstance(body, dict) and int(body.get("added") or 0) > 0:
             self._fetch_conversation_messages(title, incoming=False)
 
-    def _ensure_archive_service_running(self, *, bridge_only: bool = False):
-        """Auto-start local archive/bridge ONLY from trusted installation roots on connection-refused."""
+    def _ensure_archive_service_running(self):
+        """Auto-start the local archive service from trusted installation roots on connection-refused."""
         if os.environ.get("QT_QPA_PLATFORM") == "offscreen" or self._stopping:
             return
         if self.archive_root not in self._trusted_service_roots:
@@ -1120,29 +1333,19 @@ class QQGroupPane(QWidget):
             return
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
         try:
-            if not bridge_only and self.archive_base:
+            if self.archive_base:
+                activity.log("归档", "检测到连接失败，正在启动本地归档服务进程", level="busy")
                 with (self.archive_root / "service.stdout.log").open("ab") as out_log, (
                     self.archive_root / "service.stderr.log"
                 ).open("ab") as err_log:
-                    subprocess.Popen(
+                    proc = subprocess.Popen(
                         [str(py_exe), "-B", "-u", "archive.py", "serve"],
                         cwd=str(self.archive_root),
                         stdout=out_log,
                         stderr=err_log,
                         creationflags=flags,
                     )
-            bridge_script = self.archive_root / "group_bridge.py"
-            if self.settings and bridge_script.is_file():
-                with (self.archive_root / "group-bridge.stdout.log").open("ab") as b_out, (
-                    self.archive_root / "group-bridge.stderr.log"
-                ).open("ab") as b_err:
-                    subprocess.Popen(
-                        [str(py_exe), "-B", "-u", "group_bridge.py"],
-                        cwd=str(self.archive_root),
-                        stdout=b_out,
-                        stderr=b_err,
-                        creationflags=flags,
-                    )
+                activity.log("归档", f"归档服务进程已启动 · PID {proc.pid} · 端口 {self.archive_base}", level="success")
         except OSError:
             pass
         finally:
@@ -1159,9 +1362,6 @@ class QQGroupPane(QWidget):
         scope = (platform, acct, conv["kind"], str(conv["peer"]))
         if scope in self._title_by_scope:
             return self._title_by_scope[scope]
-        if platform == "qq" and self.settings and conv["kind"] == "group" and str(conv.get("peer_uin")) == str(self.settings["id"]):
-            self._title_by_scope[scope] = ARCHIVED_GROUP_CHAT
-            return ARCHIVED_GROUP_CHAT
         raw_name = " ".join(str(conv.get("display_name") or conv.get("peer_uin") or conv.get("peer") or "会话").split()).strip()[:36]
         if platform == "wechat":
             suffix = WECHAT_GROUP_SUFFIX if conv["kind"] == "group" else WECHAT_PRIVATE_SUFFIX
@@ -1186,8 +1386,6 @@ class QQGroupPane(QWidget):
         if not rows:
             return
         self._moect_catalog_loaded = True
-        first_boot = not self._moect_bootstrapped
-        to_fetch = []
         acct = self.moect.account_prefix or "wechat"
         for conv in rows:
             if not isinstance(conv, dict) or conv.get("kind") not in ("group", "private"):
@@ -1211,17 +1409,11 @@ class QQGroupPane(QWidget):
             })
             _populate_search_index(title, meta)
             self._meta_by_title[title] = meta
-            last_id = conv.get("last_message_id")
-            prev_id = self._known_last_id.get(title)
-            self._known_last_id[title] = last_id
-            from_other = bool(conv.get("from_other"))
-            if title == self._active_title and (title not in self._cached_msgs or last_id != prev_id):
-                to_fetch.append((title, not first_boot and prev_id is not None and last_id != prev_id and from_other))
-
+        if len(rows) != self._activity_wechat_count:
+            self._activity_wechat_count = len(rows)
+            activity.log("微信", f"会话列表已载入 · {len(rows)} 个（仅列表，未读取正文）", level="success")
         self._moect_bootstrapped = True
         self._emit_merged_titles()
-        for title, incoming in to_fetch:
-            self._fetch_conversation_messages(title, incoming=incoming)
 
     def _ingest_qq_catalog_only(self, rows: list):
         changed = False
@@ -1232,7 +1424,7 @@ class QQGroupPane(QWidget):
             if self.account and conv_acct and conv_acct != self.account:
                 continue
             title = self._assign_title(conv, platform="qq")
-            can_send = bool(self.settings and title == ARCHIVED_GROUP_CHAT)
+            can_send = False
             meta = self._meta_by_title.get(title, {})
             meta.update({
                 "platform": "qq",
@@ -1250,6 +1442,9 @@ class QQGroupPane(QWidget):
             _populate_search_index(title, meta)
             self._meta_by_title[title] = meta
             changed = True
+        if len(rows) != self._activity_qcat_count:
+            self._activity_qcat_count = len(rows)
+            activity.log("QQ", f"会话列表已载入 · {len(rows)} 个（仅列表，未读取正文）", level="success")
         self._catalog_bootstrapped = True
         if changed:
             self._emit_merged_titles()
@@ -1273,9 +1468,6 @@ class QQGroupPane(QWidget):
         self._ingest_qq_rows_with_latest(rows)
 
     def _ingest_qq_rows_with_latest(self, rows: list):
-        to_fetch = []
-        first_boot = not self._bootstrapped
-
         for conv in rows:
             if not isinstance(conv, dict) or conv.get("kind") not in ("group", "private"):
                 continue
@@ -1283,10 +1475,8 @@ class QQGroupPane(QWidget):
             if self.account and conv_acct and conv_acct != self.account:
                 continue
             title = self._assign_title(conv, platform="qq")
-            can_send = bool(self.settings and title == ARCHIVED_GROUP_CHAT)
-            existed_in_catalog = title in self._meta_by_title
+            can_send = False
             prev_meta = self._meta_by_title.get(title, {})
-            prev_catalog_ts = int(prev_meta.get("last_ts") or 0)
             new_ts = int(conv.get("last_ts") or 0)
             meta = dict(prev_meta)
             meta.update({
@@ -1306,47 +1496,18 @@ class QQGroupPane(QWidget):
             self._meta_by_title[title] = meta
 
             if "last_message_id" not in conv:
-                if title == self._active_title and title not in self._cached_msgs:
-                    to_fetch.append((title, False))
                 continue
 
             last_id = conv.get("last_message_id")
             sync_tok = conv.get("sync_token") or last_id
-            prev_id = self._known_last_id.get(title)
-            prev_tok = self._known_sync_token.get(title)
             self._known_last_id[title] = last_id
             self._known_sync_token[title] = sync_tok
-            from_other = str(conv.get("last_sender_uin") or "") not in ("", conv_acct)
 
-            # Detect incoming message both for already-hot chats and cold catalog chats newly entering top-30
-            cold_became_active = (
-                not first_boot
-                and prev_id is None
-                and last_id is not None
-                and (
-                    (existed_in_catalog and new_ts > prev_catalog_ts)
-                    or (not existed_in_catalog and self._catalog_bootstrapped)
-                )
-            )
-            new_msg = bool(
-                (not first_boot and prev_id is not None and last_id is not None and last_id != prev_id)
-                or cold_became_active
-            )
-            tok_changed = sync_tok != prev_tok
-            has_pending_img = any(
-                img.get("state") == "pending"
-                for m in (self._cached_msgs.get(title) or [])[-8:]
-                for img in (m.get("images") or [])
-            ) if title == self._active_title else False
-
-            if title == self._active_title and (title not in self._cached_msgs or tok_changed or has_pending_img):
-                to_fetch.append((title, new_msg and from_other))
-
+        if len(rows) != self._activity_qq_count:
+            self._activity_qq_count = len(rows)
+            activity.log("QQ", f"最近会话已载入 · {len(rows)} 个（仅列表，未读取正文）", level="success")
         self._bootstrapped = True
         self._emit_merged_titles()
-
-        for title, incoming in to_fetch:
-            self._fetch_conversation_messages(title, incoming=incoming)
 
     def _on_conversations_polled(self, code, data):
         self.polling = False
@@ -1369,9 +1530,6 @@ class QQGroupPane(QWidget):
                 return
             if self.account and self.archive_db_path.is_file():
                 self._schedule_qq_local_poll()
-                return
-            if self.settings:
-                self.request("", self.refreshed)
                 return
             if not self.moect.configured:
                 self.status.setText("归档服务暂不可用，正在重连…")
@@ -1398,6 +1556,7 @@ class QQGroupPane(QWidget):
                 "rich_text": "[已撤回]" if revoked else str(row.get("rich_text") or row.get("text") or ""),
                 "known_names": [] if revoked else list(row.get("known_names") or []),
                 "images": [] if revoked else list(row.get("images") or []),
+                "revoked": revoked,
             })
         return normalized
 
@@ -1409,14 +1568,6 @@ class QQGroupPane(QWidget):
         if pending is not None and not self._stopping:
             inc, sync = pending
             self._fetch_conversation_messages(title, incoming=inc, sync_live=sync)
-        elif (
-            not self._stopping
-            and title in self._known_last_id
-            and covered_id is not None
-            and self._known_last_id.get(title) != covered_id
-            and title == self._active_title
-        ):
-            self._fetch_conversation_messages(title, incoming=False)
 
     def _apply_fetched_qq_messages(self, title: str, normalized: list[dict], incoming: bool):
         meta = self._meta_by_title.get(title)
@@ -1424,15 +1575,21 @@ class QQGroupPane(QWidget):
             return
         self._failed_fetches.pop(title, None)
         old = self._cached_msgs.get(title)
+        normalized = merge_messages([normalized, self._window_rows], profile=self.profile_key_for(title))
+        incoming = not self._window_mode and has_new_incoming(old, normalized, self._listen_from, profile=self.profile_key_for(title))
         self._cached_msgs[title] = normalized
+        self._finish_import_ui()
         self._schedule_image_ocr(title, normalized[-12:])
         if title == self._active_title:
             self.render_messages(normalized, meta)
         rows = self.transcript_for(title)
         if old != normalized:
             self.conversation_synced.emit(title, rows, incoming)
-            if title == ARCHIVED_GROUP_CHAT:
-                self.snapshot_changed.emit()
+        activity.log(
+            "读取",
+            f"「{meta.get('display_name') or title}」已读取 {len(normalized)} 条",
+            level="success",
+        )
         self.fetch_finished.emit(title, rows, True)
 
     def _fetch_qq_local_msgs_worker(self, title: str, kind: str, peer: str, incoming: bool, target_id):
@@ -1450,8 +1607,10 @@ class QQGroupPane(QWidget):
                     conditions = ""
                     arguments = [acct, kind, peer]
                     if isinstance(target_id, dict):
-                        conditions = " AND m.ts>=? AND m.ts<?"
-                        arguments.extend(target_id["dates"])
+                        windows = context_windows(target_id["dates"], target_id.get("listen_from"), now=int(time.time()))
+                        conditions = " AND (" + " OR ".join("(m.ts>=? AND m.ts<?)" for _ in windows) + ")"
+                        for window in windows:
+                            arguments.extend(window)
                     sql = """SELECT m.*,
                              coalesce(nullif(m.sender_name,''), nullif(p.remark,''), p.nickname, m.sender_uin) display_sender
                              FROM messages m LEFT JOIN contacts p ON p.uid=m.sender
@@ -1483,8 +1642,18 @@ class QQGroupPane(QWidget):
         self._fetching_titles.discard(title)
         pending_incoming, _ = self._dirty_refetch.pop(title, (False, False))
         self._failed_fetches[title] = self._failed_fetches.get(title, False) or incoming or pending_incoming
+        self.importProgressNote.setText("")
+        self.importProgressBar.hide()
+        activity.log("读取", f"「{title}」读取失败 · {reason}", level="warning")
         self.load_failed.emit(title, reason)
         self.fetch_finished.emit(title, [], False)
+
+    def _finish_import_ui(self):
+        if self._import_revision == self._scope_revision:
+            return
+        self.importProgressNote.setText("")
+        self.importProgressNote.hide()
+        self.importProgressBar.hide()
 
     def _fetch_conversation_messages(self, title: str, incoming: bool = False, sync_live: bool = False):
         if not title or title != self._active_title or self._stopping or not self._scope_ready:
@@ -1496,7 +1665,18 @@ class QQGroupPane(QWidget):
         meta = self._meta_by_title.get(title)
         if not meta:
             return
-        target_id = {"scope": self._scope_revision, "last": self._known_last_id.get(title), "dates": self._range_bounds}
+        target_id = {"scope": self._scope_revision, "last": self._known_last_id.get(title), "dates": self._range_bounds, "listen_from": None if self._window_mode else self._listen_from}
+        dates = self._range_bounds
+        if dates:
+            range_text = (f"{time.strftime('%Y-%m-%d', time.localtime(dates[0]))}"
+                          f" 至 {time.strftime('%Y-%m-%d', time.localtime(dates[1]))}")
+        else:
+            range_text = "已归档范围"
+        activity.log(
+            "读取",
+            f"读取「{meta.get('display_name') or title}」 · {range_text} · {meta.get('platform', 'qq')}",
+            level="busy",
+        )
         if meta.get("platform") == "wechat":
             self._fetching_titles.add(title)
             self._moect_pool.submit(self._fetch_moect_msgs_worker, title, meta["peer"], incoming, target_id)
@@ -1512,6 +1692,28 @@ class QQGroupPane(QWidget):
         kind = meta["kind"]
         peer_enc = QUrl.toPercentEncoding(meta["peer"]).data().decode("ascii")
         url = f"{self.archive_base}/api/messages?kind={kind}&peer={peer_enc}&account_only=1&limit=45"
+        if dates:
+            url += f"&after_ts={dates[0]}&end_ts={dates[1]}"
+
+        history_rows = []
+        live_url = (f"{self.archive_base}/api/messages?kind={kind}&peer={peer_enc}"
+                    f"&account_only=1&limit=45&live=1&after_ts={self._listen_from}") if self._listen_from is not None and not self._window_mode else None
+
+        def on_history(code, data):
+            if not self._request_matches(title, target_id):
+                return
+            if code == 200 and live_url:
+                try:
+                    parsed = json.loads(bytes(data))
+                    if not isinstance(parsed, list):
+                        raise ValueError()
+                    history_rows.extend(parsed)
+                except ValueError:
+                    self._fail_fetch(title, "QQ 历史记录格式异常", incoming)
+                    return
+                self._http(live_url, self.archive_token, on_messages)
+            else:
+                on_messages(code, data)
 
         def on_messages(code, data):
             if not self._request_matches(title, target_id):
@@ -1530,7 +1732,7 @@ class QQGroupPane(QWidget):
             if not isinstance(raw_rows, list):
                 self._fail_fetch(title, "QQ 归档返回数据异常", incoming)
                 return
-            normalized = self._normalize_qq_rows(raw_rows)
+            normalized = self._normalize_qq_rows(list(reversed(merge_messages([history_rows, raw_rows]))))
             self._apply_fetched_qq_messages(title, normalized, incoming)
             covered = normalized[-1]["id"] if normalized else target_id['last']
             self._finish_fetch_and_drain_dirty(title, covered)
@@ -1539,18 +1741,20 @@ class QQGroupPane(QWidget):
             self._http(
                 f"{self.archive_base}/api/sync-peer",
                 self.archive_token,
-                lambda _c, _d: self._http(url, self.archive_token, on_messages),
+                lambda _c, _d: self._http(url, self.archive_token, on_history),
                 payload={"kind": kind, "peer": meta["peer"]},
             )
         else:
-            self._http(url, self.archive_token, on_messages)
+            self._http(url, self.archive_token, on_history)
 
     def _fetch_moect_msgs_worker(self, title: str, peer: str, incoming: bool, target_id):
         if not self._request_matches(title, target_id):
             return
         try:
             after, end = target_id['dates'] if isinstance(target_id, dict) else (None, None)
-            msgs = self.moect.read_messages(peer, 45, raise_on_error=True, after_ts=after, end_ts=end)
+            windows = context_windows((after, end), target_id.get("listen_from"), now=int(time.time()))
+            msgs = merge_messages([self.moect.read_messages(peer, 45, raise_on_error=True, after_ts=a, end_ts=b)
+                                   for a, b in windows])
         except Exception:
             msgs = None
         if not self._stopping:
@@ -1570,12 +1774,20 @@ class QQGroupPane(QWidget):
             return
         self._failed_fetches.pop(title, None)
         old = self._cached_msgs.get(title)
+        normalized = merge_messages([normalized, self._window_rows], profile=self.profile_key_for(title))
+        incoming = has_new_incoming(old, normalized, self._listen_from, profile=self.profile_key_for(title))
         self._cached_msgs[title] = normalized
+        self._finish_import_ui()
         if title == self._active_title:
             self.render_messages(normalized, meta)
         rows = self.transcript_for(title)
         if old != normalized:
             self.conversation_synced.emit(title, rows, incoming)
+        activity.log(
+            "读取",
+            f"「{meta.get('display_name') or title}」已读取 {len(normalized)} 条",
+            level="success",
+        )
         self.fetch_finished.emit(title, rows, True)
         self._finish_fetch_and_drain_dirty(title, target_id.get('last') if isinstance(target_id, dict) else target_id)
 
@@ -1632,43 +1844,6 @@ class QQGroupPane(QWidget):
         if title in self._cached_msgs:
             rows = self.transcript_for(title)
             self.conversation_synced.emit(title, rows, False)
-            if title == ARCHIVED_GROUP_CHAT:
-                self.snapshot_changed.emit()
-
-    def refreshed(self, code, data):
-        """Fallback path when only group_bridge is running without main archive server."""
-        self.polling = False
-        if not self._scope_ready or self._active_title != ARCHIVED_GROUP_CHAT:
-            return
-        snapshot = None
-        if code == 200:
-            try:
-                snapshot = json.loads(bytes(data))
-            except ValueError:
-                pass
-        if not isinstance(snapshot, dict) or snapshot.get("id") != str(self.settings["id"]):
-            self.online = False
-            if code in (None, 0):
-                self._ensure_archive_service_running(bridge_only=True)
-            self.status.setText("归档服务暂不可用，正在重连…")
-            self.update_send_button()
-            return
-        self.online = snapshot["source_connected"]
-        self.update_send_button()
-        msgs = [message for message in snapshot["messages"]
-                if self._range_bounds[0] <= int(message.get('ts') or 0) < self._range_bounds[1]]
-        prev = self._cached_msgs.get(ARCHIVED_GROUP_CHAT)
-        self._cached_msgs[ARCHIVED_GROUP_CHAT] = msgs
-        meta = self._meta_by_title.get(ARCHIVED_GROUP_CHAT, {"display_name": snapshot["name"], "kind": "group", "can_send": True})
-        if self._active_title == ARCHIVED_GROUP_CHAT:
-            self.render_messages(msgs, meta)
-        if msgs != prev:
-            prev_last_id = prev[-1].get("id") if prev else None
-            curr_last_id = msgs[-1].get("id") if msgs else None
-            incoming = bool(prev is not None and msgs and curr_last_id != prev_last_id and not msgs[-1].get("mine"))
-            self._schedule_image_ocr(ARCHIVED_GROUP_CHAT, msgs[-12:])
-            self.conversation_synced.emit(ARCHIVED_GROUP_CHAT, self.transcript_for(ARCHIVED_GROUP_CHAT), incoming)
-            self.snapshot_changed.emit()
 
     def _format_row_text(self, message: dict) -> str:
         raw = message.get("rich_text") or message.get("text") or ""
@@ -1753,9 +1928,6 @@ class QQGroupPane(QWidget):
         kind_label = "群聊" if meta.get("kind") == "group" else "私聊"
         if plat == "wechat":
             self.status.setText(f"{dn} · 微信{kind_label} · 实时数据库同步（{len(messages)} 条）")
-        elif meta.get("can_send") and self.settings:
-            state = "QQ 发送通道在线" if self.online else "只读历史（发送通道离线）"
-            self.status.setText(f"{dn} · QQ{kind_label} · {state}")
         else:
             mode = "实时同步" if self.archive_online else "本地离线归档"
             self.status.setText(f"{dn} · QQ{kind_label} · {mode}（只读，候选自动复制）")
@@ -1775,19 +1947,17 @@ class QQGroupPane(QWidget):
                         return
         if self.archive_base and self.archive_online:
             self._http(f"{self.archive_base}/images/{aid}", self.archive_token, self.image_loaded)
-        elif self.settings:
-            self.request(f"/images/{aid}", self.image_loaded)
 
     def image_loaded(self, code, data):
         if code != 200:
-            self.feedback.setText("图片暂时不可用。")
+            self.status.setText("图片暂时不可用。")
             return
         self._show_image_bytes(bytes(data))
 
     def _show_image_bytes(self, raw: bytes):
         pixmap = QPixmap()
         if not pixmap.loadFromData(raw):
-            self.feedback.setText("图片格式无法预览。")
+            self.status.setText("图片格式无法预览。")
             return
         if self.preview is None:
             dialog = QDialog(self.window())
@@ -1807,63 +1977,3 @@ class QQGroupPane(QWidget):
         self.preview._image_label.setPixmap(pixmap)
         self.preview.show()
         self.preview.raise_()
-
-    def can_direct_send(self, title: str | None = None) -> bool:
-        target = title or self._active_title
-        meta = self._meta_by_title.get(target, {})
-        return bool(self.settings and meta.get("can_send"))
-
-    def fill_draft(self, text: str) -> bool:
-        if not self.can_direct_send():
-            return False
-        self.editor.setPlainText(text)
-        self.editor.setFocus()
-        self.feedback.setText("已填入发送框，确认无误后点击「发送到群」。")
-        return True
-
-    def has_unsent_draft(self) -> bool:
-        return bool(self.can_direct_send() and self.editor.toPlainText().strip())
-
-    def update_send_button(self):
-        text = self.editor.toPlainText().strip()
-        self.send_button.setEnabled(bool(self.can_direct_send() and self.online and not self.sending and text))
-
-    def confirm_send(self):
-        if not self.can_direct_send():
-            return
-        text = self.editor.toPlainText().strip()
-        if not text or self.sending or not self.online:
-            return
-        group_name = self.settings["name"]
-        preview = text if len(text) <= 200 else text[:200] + "…"
-        box = QMessageBox(self.window())
-        box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("确认发送到 QQ 群")
-        box.setText(f"发送到「{group_name}」？")
-        box.setInformativeText(preview)
-        send = box.addButton("发送", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        if box.clickedButton() is not send:
-            return
-        self.sending = True
-        self.feedback.setText("正在发送…")
-        self.update_send_button()
-        self.request("/send", self.sent, {"group_id": str(self.settings["id"]), "text": text})
-
-    def sent(self, code, data):
-        self.sending = False
-        self.update_send_button()
-        if code == 200:
-            self.editor.clear()
-            self.feedback.setText("已发送到群。")
-            if self.archive_online:
-                self._fetch_conversation_messages(ARCHIVED_GROUP_CHAT)
-            else:
-                self.refresh()
-        elif code == 503:
-            self.feedback.setText("QQ 当前未连接，消息没有发出。")
-        elif code == 502:
-            self.feedback.setText("发送回执未确认，请先看群里是否已发出，避免重复点击。")
-        else:
-            self.feedback.setText("发送失败，请确认内容和连接状态后重试。")
