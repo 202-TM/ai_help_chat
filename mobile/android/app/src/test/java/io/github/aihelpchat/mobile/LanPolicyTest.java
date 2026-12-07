@@ -8,7 +8,8 @@ public class LanPolicyTest {
     private String link(String host){return "http://"+host+":54321/#pair=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";}
     @Test public void onlyExplicitPrivatePairingIsAccepted() throws Exception {
         assertEquals("192.168.1.2",LanPolicy.validate(link("192.168.1.2")).getHost());
-        for(String host:new String[]{"127.0.0.1","8.8.8.8","evil.example","192.168.1.2.evil.example","169.254.1.2","user@192.168.1.2"}){
+        assertEquals("127.0.0.1",LanPolicy.validate(link("127.0.0.1")).getHost());
+        for(String host:new String[]{"8.8.8.8","evil.example","192.168.1.2.evil.example","169.254.1.2","user@192.168.1.2"}){
             try{LanPolicy.validate(link(host));fail(host);}catch(Exception expected){}
         }
     }

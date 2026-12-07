@@ -58,38 +58,81 @@ final class SessionTransfer {
         JSONArray chronological=new JSONArray();for(int i=rows.length()-1;i>=0;i--)chronological.put(rows.getJSONObject(i));
         return clean(new JSONObject().put("schema",SCHEMA).put("session",session).put("messages",chronological));
     }
+    static JSONObject mergeHistory(Context context,JSONObject packet,String target) throws Exception {
+        return mergeHistory(LocalStore.get(context),packet,target);
+    }
+    static JSONObject mergeHistory(LocalStore store,JSONObject packet,String target) throws Exception {
+        JSONObject clean=clean(packet),source=clean.getJSONObject("session");
+        JSONObject scope=store.session(target);
+        if(scope==null)throw new IllegalArgumentException("请先保存当前会话，再从电脑同步历史");
+        String platform=null;
+        JSONArray peers=store.peers();
+        for(int i=0;i<peers.length();i++)if(target.equals(peers.getJSONObject(i).getString("id")))
+            platform=peers.getJSONObject(i).getString("platform");
+        if(platform==null)throw new IllegalArgumentException("当前会话身份不存在，请重新选择联系人");
+        if(!platform.equals(source.getString("platform")))
+            throw new IllegalArgumentException("电脑会话平台与当前联系人不同，请确认是否同一个人或群");
+        int added=0;
+        JSONArray rows=clean.getJSONArray("messages");
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.getJSONObject(i);
+            String identity=messageIdentity(source.optString("profile"),row.getString("id"));
+            if(store.appendBackfill(target,identity,row.getLong("ts")*1000,row.getBoolean("mine"),
+                row.optString("sender"),row.getString("text")))added++;
+        }
+        JSONArray current=store.context(store.session(target));
+        return new JSONObject().put("added",added).put("total",current.length());
+    }
+
     static String apply(Context context,JSONObject packet,String target) throws Exception {
-        JSONObject clean=clean(packet),source=clean.getJSONObject("session");LocalStore store=LocalStore.get(context);
+        return apply(LocalStore.get(context),packet,target,false);
+    }
+    static String apply(Context context,JSONObject packet,String target,boolean enableListen) throws Exception {
+        return apply(LocalStore.get(context),packet,target,enableListen);
+    }
+    static String apply(LocalStore store,JSONObject packet,String target) throws Exception {
+        return apply(store,packet,target,false);
+    }
+    static String apply(LocalStore store,JSONObject packet,String target,boolean enableListen) throws Exception {
+        JSONObject clean=clean(packet),source=clean.getJSONObject("session");
         synchronized(store){
             var db=store.getWritableDatabase();db.beginTransaction();
             try{
-                if(target.isEmpty()){
-                    target="import:"+digest(source.getString("platform")+":"+source.optString("profile")+":"+source.optString("name"));
-                    store.rememberPeer(target,source.getString("platform"),source.optString("name","导入会话"),"导入上下文 · 未绑定通知");
+                String platform=source.getString("platform"),name=source.optString("name","导入会话");
+                if(target.isEmpty())target=store.peerForImport(platform,name);
+                if(target==null||target.isEmpty()){
+                    // Use a normal peer id so the same conversation can later bind
+                    // notifications and start listening. Older builds used
+                    // "import:", which permanently disabled both.
+                    target="peer:"+NotificationIdentity.digest(platform+"\u0000"+NotificationIdentity.normalizeTitle(name));
+                    store.rememberPeer(target,platform,name,"通知会话");
                 } else {
                     try(Cursor c=db.rawQuery("SELECT platform FROM peers WHERE id=?",new String[]{target})){
-                        if(!c.moveToFirst()||!c.getString(0).equals(source.getString("platform")))throw new IllegalArgumentException("接收对象的平台不匹配，请重新选择");
+                        if(!c.moveToFirst()||!c.getString(0).equals(platform))throw new IllegalArgumentException("接收对象的平台不匹配，请重新选择");
                     }
                 }
-                store.saveSession(new JSONObject().put("id",target).put("source",source.getString("platform")).put("dateFrom",source.getString("date_from"))
-                    .put("dateTo",source.getString("date_to")).put("limit",source.getInt("context")).put("persona",source.optString("persona"))
-                    .put("relation",source.optString("relation")).put("style",source.optString("style")).put("listen",false).put("auto",false));
-                JSONObject imported=store.session(target);imported.remove("revision");imported.remove("status");imported.remove("candidates");imported.put("contextFrom",source.optLong("context_from")*1000);
-                ContentValues config=new ContentValues();config.put("config",imported.toString());db.update("sessions",config,"id=?",new String[]{target});
+                store.absorbImport(target,platform,name,source.getString("date_from"),source.getString("date_to"),
+                    source.getInt("context"),source.optString("persona"),source.optString("relation"),source.optString("style"),
+                    source.optLong("context_from")*1000,enableListen);
                 JSONArray rows=clean.getJSONArray("messages");
                 java.util.Set<String> existing=new java.util.HashSet<>();
-                try(Cursor c=db.rawQuery("SELECT id FROM messages WHERE peer=?",new String[]{target})){
-                    while(c.moveToNext())existing.add(messageIdentity(target,c.getString(0)));
+                java.util.Set<String> signatures=new java.util.HashSet<>();
+                try(Cursor c=db.rawQuery("SELECT id,ts,mine,sender,body FROM messages WHERE peer=?",new String[]{target})){
+                    while(c.moveToNext()){
+                        existing.add(messageIdentity(target,c.getString(0)));
+                        signatures.add(c.getLong(1)+"\u0000"+c.getInt(2)+"\u0000"+c.getString(3)+"\u0000"+c.getString(4));
+                    }
                 }
                 for(int i=0;i<rows.length();i++){
                     JSONObject r=rows.getJSONObject(i);String identity=messageIdentity(source.optString("profile"),r.getString("id"));
-                    if(!existing.add(identity))continue;
+                    long ts=r.getLong("ts")*1000;
+                    String signature=ts+"\u0000"+(r.getBoolean("mine")?1:0)+"\u0000"+r.optString("sender")+"\u0000"+r.getString("text");
+                    if(!existing.add(identity)||!signatures.add(signature))continue;
                     ContentValues v=new ContentValues();v.put("peer",target);v.put("id",identity);
-                    v.put("ts",r.getLong("ts")*1000);v.put("mine",r.getBoolean("mine")?1:0);v.put("sender",r.optString("sender"));v.put("body",r.getString("text"));
+                    v.put("ts",ts);v.put("mine",r.getBoolean("mine")?1:0);v.put("sender",r.optString("sender"));v.put("body",r.getString("text"));
                     db.insertWithOnConflict("messages",null,v,android.database.sqlite.SQLiteDatabase.CONFLICT_IGNORE);
                 }
                 db.execSQL("DELETE FROM messages WHERE peer=? AND rowid NOT IN(SELECT rowid FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT 500)",new Object[]{target,target});
-                JSONObject saved=store.session(target);store.update(target,saved.getLong("revision"),"已导入上下文 · 监听与自动生成已暂停",new JSONArray());
                 db.setTransactionSuccessful();return target;
             }finally{db.endTransaction();}
         }
