@@ -15,6 +15,7 @@ hiddenimports = [
     "app.wechat_key_extract",
     "app.session_share", "app.lan_exchange", "app.session_store", "core.session_transfer",
     "app.window_receiver", "app.client_launch", "core.window_feed", "core.live_context",
+    "core.fill_target", "app.uia_composer",
     "services.qq_chat_archive.scope",
     "core.engine", "core.draft", "core.fast_strategy", "core.questions",
     "core.providers", "core.llm", "core.privacy",
@@ -33,6 +34,7 @@ for pkg in (
     "cryptography",
     "zstandard",
     "certifi",               # httpx 的 CA 证书包；certifi 的官方 hook 通常收得到，这里写明白省得漏
+    "uiautomation",           # control-level fill, with COM metadata and helper libraries
 ):
     d, b, h = collect_all(pkg)
     datas += d

@@ -48,6 +48,11 @@ class SessionStore:
         with self.lock, closing(self._connect()) as db, db:
             db.execute('INSERT OR REPLACE INTO scopes VALUES(?,?,?,?)', (profile, *bounds, live_from))
 
+    def scope(self, profile):
+        with self.lock, closing(self._connect()) as db:
+            row = db.execute('SELECT start,end,live FROM scopes WHERE profile=?', (profile,)).fetchone()
+            return (row['start'], row['end'], row['live']) if row else None
+
     def live_start(self, profile, bounds):
         with self.lock, closing(self._connect()) as db, db:
             row = db.execute('SELECT live FROM scopes WHERE profile=? AND start=? AND end=?', (profile, *bounds)).fetchone()

@@ -22,7 +22,7 @@ from core.fast_strategy import summarize_relationship
 
 chats = {}
 state = {
-    "area": None, "busy": False, "rerun": None, "hwnd": None,
+    "area": None, "geometry": None, "busy": False, "rerun": None, "hwnd": None,
     "chat": "", "app": None, "pending_quick_title": None,
 }
 results = queue.Queue()
@@ -91,18 +91,30 @@ def target_of(title):
 
 def fill_reply(text):
     shown = ov.current_chat()
+    revision = chat_of(shown)["rev"] if shown else None
+    drain()  # Consume pending conversation updates before locating an editor.
+    if shown != ov.current_chat() or (shown and revision != chat_of(shown)["rev"]):
+        raise RuntimeError(T("会话或新消息刚刚更新，已仅复制，请确认后再填入"))
     if not shown or chatapps.is_archived_chat(shown) or not capture_on.is_set() or shown != state["chat"]:
         raise RuntimeError(T("当前显示会话与采集窗口不一致，已仅复制到剪贴板"))
     if state["hwnd"] is None or not ctypes.windll.user32.IsWindow(state["hwnd"]):
         raise RuntimeError(T("未找到聊天窗口，请确认已经打开"))
-    if state["area"] is None:
-        raise RuntimeError(T("输入区域尚不可用，请确认聊天窗口可见（不要最小化）"))
+    geometry = state.get("geometry") or {}
+    if geometry and geometry.get("chat") != shown:
+        raise RuntimeError(T("正在更新会话，请等待识别完成后再填入"))
     if settings.reply_target() and ov.at_prefix_enabled():
         target = target_of(shown)
         if target:
             text = f"@{target} " + text
-    fill(state["hwnd"], state["area"], text)
-    activity.log("填入", f"已写入「{shown}」的输入框（未发送）", level="success")
+    hwnd = state["hwnd"]
+    result = fill(hwnd, state["area"], text, expected_pid=geometry.get("pid"),
+                  expected_title=geometry.get("window_title"), app_key=state.get("app"), expected_chat=shown,
+                  guard=lambda: capture_on.is_set() and ov.current_chat() == shown and state["chat"] == shown
+                  and state["hwnd"] == hwnd and chat_of(shown)["rev"] == revision)
+    method = "直接写入" if result.method == "value" else "控件聚焦粘贴"
+    activity.log("填入", f"「{shown}」{method}：" + ("已确认输入框内容（未发送）" if result.confirmed else "请确认输入框内容（未发送）"),
+                 level="success" if result.confirmed else "info")
+    return result
 
 
 def spawn_worker():
@@ -156,6 +168,7 @@ def on_toggle_capture(on):
         try:
             state["hwnd"], found = find_chat_hwnd()
             state["app"] = found.key
+            state["area"] = state["geometry"] = None
         except RuntimeError:
             activity.log("采集", "未找到聊天窗口，屏幕采集未开启", level="warning")
             ov.set_capture(False, "未找到聊天窗口，打开后再开启采集")
@@ -519,10 +532,15 @@ def drain():
         kind = msg[0]
         showing_archived = chatapps.is_archived_chat(ov.current_chat())
         if kind == "area":
-            state["area"] = msg[1]
+            geometry = msg[2] if len(msg) > 2 else None
+            if not geometry:
+                state["area"] = state["geometry"] = None
+            elif geometry.get("chat") == state["chat"]:
+                state["area"], state["geometry"] = msg[1], geometry
             continue
         if kind == "chat":
             state["chat"] = msg[1]
+            state["area"] = state["geometry"] = None
             ov.set_chat(msg[1])
             continue
         if kind == "debug":
@@ -535,6 +553,7 @@ def drain():
                 ov.log(msg[1])
             continue
         if kind == "paused":
+            state["area"] = state["geometry"] = None
             ov.set_capture(False)
             continue
         if kind == "resumed":
@@ -542,6 +561,7 @@ def drain():
             continue
         if kind == "dead":
             state["area"] = None
+            state["geometry"] = None
             state["busy"] = False
             activity.log("采集", f"采集进程已退出 · {msg[1]}", level="error")
             for t_key, c in chats.items():

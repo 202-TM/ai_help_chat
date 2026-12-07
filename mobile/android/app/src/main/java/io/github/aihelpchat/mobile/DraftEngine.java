@@ -46,7 +46,7 @@ final class DraftEngine {
             JSONObject scope = store.session(peer);
             if (scope == null || !RealtimePolicy.current(revision, scope.getLong("revision"))) return;
             JSONArray rows = store.context(scope);
-            if (rows.length() == 0) throw new IllegalArgumentException("所选范围还没有记录；等待新通知后再生成");
+            if (rows.length() == 0) throw new IllegalArgumentException("所选范围暂无上下文；请先打开对应聊天让通知出现，或导入上下文后再生成");
             JSONObject config = ModelConfig.load(context);
             String key = config.optString("key");
             if (key.isEmpty()) throw new IllegalArgumentException("请先在设置中保存模型 API Key");

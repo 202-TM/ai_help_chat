@@ -1500,6 +1500,8 @@ class Overlay:
         self.qqGroup.listenCheck.setChecked(bool(payload.get("listen")))
         self.qqGroup.dateFrom.setDate(QDate.fromString(payload["date_from"], "yyyy-MM-dd"))
         self.qqGroup.dateTo.setDate(QDate.fromString(payload["date_to"], "yyyy-MM-dd"))
+        if not persist:
+            self.qqGroup.align_restored_range(title)
         self.qqGroup.pull_selected()
         self._setup_restore_done = True
         self.set_status("配置已应用，正在按确认范围载入会话；新消息与读取进度会显示在这里。", "busy")
@@ -1975,28 +1977,55 @@ class Overlay:
             self.personaCard.show()
 
     def _fill(self, index):
-        if self._busy or not self._current or index >= len(self.cands):
+        import time
+        if self._busy or getattr(self, "_filling", False) or not self._current or not 0 <= index < len(self.cands):
             return
         candidate = self.cands[index]
-        if is_archived_chat(self._shown):
-            if is_archived_group(self._shown) and settings.reply_target() and self.atCheck.isChecked():
-                _, target = self.targets.get(self._shown, ([], None))
+        shown = self._shown
+        if is_archived_chat(shown):
+            if is_archived_group(shown) and settings.reply_target() and self.atCheck.isChecked():
+                _, target = self.targets.get(shown, ([], None))
                 if target and not candidate.startswith(f"@{target}"):
                     candidate = f"@{target} " + candidate
             self.app.clipboard().setText(candidate)
-            app_label = "微信" if is_wechat_archived(self._shown) else "QQ"
+            app_label = "微信" if is_wechat_archived(shown) else "QQ"
             self.set_status(f"已复制回复，请在{app_label}确认联系人后粘贴，发送由你确认。", "success")
             return
-        self.app.clipboard().setText(candidate)
-        try:
-            self.on_fill(candidate)
-        except Exception as e:
-            import traceback
-            self.set_status("未能直接填入窗口（或当前窗口非该会话），已复制到剪贴板，可 Ctrl+V 粘贴。", "warning")
-            self.log(f"[填入失败] {type(e).__name__}: {e}")
-            self.log(f"[填入失败堆栈] {' '.join(traceback.format_exc().split())[:300]}")
+        previous = getattr(self, "_last_fill", None)
+        if previous and previous[:2] == (shown, candidate) and time.monotonic()-previous[2] < 1.2:
+            self.set_status("刚刚已处理这条回复，请检查聊天输入框；未重复填入。", "idle")
             return
-        self.set_status("已尝试填入（同时已复制），请确认内容后发送。", "success")
+        self.app.clipboard().setText(candidate)
+        self._filling = True
+        visible = self.win.isVisible()
+        try:
+            self.set_status("正在定位聊天输入区并确认焦点…", "busy")
+            # A topmost assistant can otherwise intercept its own target click.
+            if visible:
+                self.win.hide()
+                self.app.processEvents()
+            if self._shown != shown or self._busy or not self._current or index >= len(self.cands) or self.cands[index] != candidate:
+                raise RuntimeError("当前会话或候选刚刚更新，已停止填入")
+            result = self.on_fill(candidate)
+            self._last_fill = (shown, candidate, time.monotonic())
+        except Exception as error:
+            reason = str(error) if isinstance(error, RuntimeError) else "填入过程出现异常"
+            self.set_status(reason + "；回复已复制，可确认后 Ctrl+V 粘贴。", "warning")
+            self.log(f"[填入失败] {type(error).__name__}: {reason}")
+            return
+        finally:
+            if visible:
+                old = self.win.testAttribute(Qt.WA_ShowWithoutActivating)
+                self.win.setAttribute(Qt.WA_ShowWithoutActivating, True)
+                self.win.show()
+                self.win.setAttribute(Qt.WA_ShowWithoutActivating, old)
+            self._filling = False
+        if getattr(result, "already_present", False):
+            self.set_status("输入框末尾已有这条回复，未重复追加。", "success")
+        elif getattr(result, "confirmed", False):
+            self.set_status("已确认填入输入框，发送仍由你确认。", "success")
+        else:
+            self.set_status("已向聊天输入区发出粘贴请求，请确认输入框内容后手动发送。", "idle")
 
     def _copy(self, index):
         if self._busy or not self._current or index >= len(self.cands):

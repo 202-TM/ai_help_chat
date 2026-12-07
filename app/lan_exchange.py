@@ -1,4 +1,4 @@
-"""User-started one-peer LAN exchange. All application data is AES-GCM encrypted."""
+"""User-started LAN exchange for selected-session previews and history sync."""
 import base64
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -27,10 +27,14 @@ def decode(key, raw, direction):
 
 
 class Exchange:
-    def __init__(self, snapshot, host='0.0.0.0', port=0):
-        self.snapshot = normalize_packet(snapshot)
+    def __init__(self, snapshot=None, host='0.0.0.0', port=0, provider=None, catalog=None,
+                 pair_ttl=120, session_ttl=3600):
+        self.snapshot = normalize_packet(snapshot) if snapshot is not None else None
+        self.provider = provider
+        self.catalog = catalog
+        self.session_ttl = max(60, int(session_ttl))
         self.key = secrets.token_bytes(32)
-        self.expires = time.monotonic() + 120
+        self.expires = time.monotonic() + max(30, int(pair_ttl))
         self.connected = False
         self.pending = None
         self.lock = threading.Lock()
@@ -54,10 +58,28 @@ class Exchange:
                         owner.nonces.add(nonce)
                         if not owner.connected:
                             owner.connected = True
-                            owner.expires = time.monotonic() + 3600
+                            owner.expires = time.monotonic() + owner.session_ttl
                         action = request.get('action')
                         if action == 'pull':
-                            result = {'ok': True, 'packet': owner.snapshot}
+                            packet = owner.snapshot
+                            if packet is None and owner.provider is not None:
+                                packet = normalize_packet(owner.provider(None, None))
+                            result = ({'ok': True, 'packet': packet} if packet is not None
+                                      else {'ok': False, 'error': '电脑端没有可同步的会话'})
+                        elif action == 'history':
+                            if owner.provider is None:
+                                result = {'ok': False, 'error': '电脑端未开启历史同步'}
+                            else:
+                                name = str(request.get('name') or '')[:120]
+                                platform = str(request.get('platform') or '')[:16]
+                                try:
+                                    packet = normalize_packet(owner.provider(name, platform))
+                                    result = ({'ok': True, 'packet': packet} if packet is not None
+                                              else {'ok': False, 'error': '电脑端没有找到这个会话的历史'})
+                                except ValueError as error:
+                                    result = {'ok': False, 'error': str(error)[:240]}
+                        elif action == 'list':
+                            result = {'ok': True, 'sessions': owner.catalog() if owner.catalog else []}
                         elif action == 'push':
                             if owner.pending is not None:
                                 result = {'ok': False, 'error': '电脑上有一份待确认内容，请先处理'}

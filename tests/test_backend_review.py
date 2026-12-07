@@ -1,4 +1,5 @@
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -6,8 +7,10 @@ import sqlite3
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QDate
 from PySide6.QtWidgets import QApplication
 
+from app import settings
 from app.qq_group import QQGroupPane
 from app.wechat_moect import MoectReader
 
@@ -127,6 +130,83 @@ def test_selecting_a_conversation_does_not_read_messages_before_pull(tmp_path, m
         assert pane.messages is None
         pane.pull_selected()
         assert calls == [(title, {})]
+    finally:
+        pane.shutdown()
+        pane.deleteLater()
+        application.processEvents()
+
+
+def test_selected_conversation_range_uses_latest_available_message(tmp_path, monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings, "_CONFIG", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(settings, "range_days", lambda: 2)
+    pane = QQGroupPane(archive_config=tmp_path / "config.json", moect_root=tmp_path / "moect")
+    try:
+        title = "Example"
+        latest = datetime(2026, 12, 3, 13, 27, tzinfo=timezone(timedelta(hours=8)))
+        pane._meta_by_title[title] = {
+            "platform": "qq", "account": "example", "kind": "private", "peer": "peer",
+            "display_name": title, "last_ts": int(latest.timestamp()),
+        }
+        pane.set_active_chat(title)
+        assert pane.dateFrom.date() == QDate(2026, 12, 2)
+        assert pane.dateTo.date() == QDate(2026, 12, 3)
+    finally:
+        pane.shutdown()
+        pane.deleteLater()
+        application.processEvents()
+
+
+def test_restored_empty_range_moves_to_latest_available_message(tmp_path, monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings, "_CONFIG", str(tmp_path / "settings.json"))
+    monkeypatch.setattr(settings, "range_days", lambda: 2)
+    pane = QQGroupPane(archive_config=tmp_path / "config.json", moect_root=tmp_path / "moect")
+    try:
+        title = "Example"
+        latest = datetime(2026, 12, 3, 13, 27, tzinfo=timezone(timedelta(hours=8)))
+        pane._meta_by_title[title] = {
+            "platform": "qq", "account": "example", "kind": "private", "peer": "peer",
+            "display_name": title, "last_ts": int(latest.timestamp()),
+        }
+        pane._active_title = title
+        pane.dateFrom.setDate(QDate(2026, 12, 5))
+        pane.dateTo.setDate(QDate(2026, 12, 6))
+        assert pane.align_restored_range(title)
+        assert pane.dateFrom.date() == QDate(2026, 12, 2)
+        assert pane.dateTo.date() == QDate(2026, 12, 3)
+    finally:
+        pane.shutdown()
+        pane.deleteLater()
+        application.processEvents()
+
+
+def test_history_sync_reads_local_archive_without_prior_pull(tmp_path, monkeypatch):
+    application = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings, "_CONFIG", str(tmp_path / "settings.json"))
+    (tmp_path / "config.json").write_text(json.dumps({"account": "101"}), encoding="utf-8")
+    (tmp_path / "data").mkdir()
+    with closing(sqlite3.connect(tmp_path / "data" / "archive.sqlite3")) as database:
+        database.execute(
+            "CREATE TABLE messages(id INTEGER PRIMARY KEY, account TEXT, kind TEXT, peer TEXT, "
+            "sender TEXT, sender_uin TEXT, sender_name TEXT, ts INTEGER, text TEXT, "
+            "revoked INTEGER, segments TEXT)"
+        )
+        database.execute(
+            "INSERT INTO messages VALUES(1,?,?,?,?,?,?,?,?,?,?)",
+            ("101", "private", "friend", "friend", "202", "Friend", 1796270549,
+             "archive message", 0, "[]"),
+        )
+        database.commit()
+    pane = QQGroupPane(archive_config=tmp_path / "config.json", moect_root=tmp_path / "moect")
+    try:
+        title = "Example"
+        pane._meta_by_title[title] = {
+            "platform": "qq", "account": "101", "kind": "private", "peer": "friend",
+            "display_name": title, "last_ts": 1796270549,
+        }
+        packet = pane.history_packet(title, "qq")
+        assert [row["text"] for row in packet["messages"]] == ["archive message"]
     finally:
         pane.shutdown()
         pane.deleteLater()

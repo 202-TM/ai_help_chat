@@ -37,6 +37,7 @@ def test_durable_context_is_bounded_isolated_and_restores_live_interval(tmp_path
     assert len(restarted.messages('first'))==500
     assert restarted.messages('second')[0]['text']=='other'
     assert restarted.live_start('first',(25,30))==500
+    assert restarted.scope('first')==(25,30,500)
     assert restarted.live_start('first',(26,30)) is None
     restored=restarted.messages('first',history=(25,30),live_from=500)
     assert all(25<=r['ts']<30 or r['ts']>=500 for r in restored)
@@ -66,6 +67,31 @@ def test_real_encrypted_http_exchange_rejects_tamper_replay_and_expiry():
         assert not post(encode(exchange.key,dict(action='push',packet=packet()),'request'))['ok']
         exchange.expires=time.monotonic()-1
         with pytest.raises(urllib.error.HTTPError): post(encode(exchange.key,dict(action='pull'),'request'))
+    finally: exchange.close()
+
+
+def test_history_action_uses_provider_catalog_and_reports_missing_names():
+    def provider(name, platform):
+        assert platform == 'qq'
+        if name != 'Synthetic friend':
+            raise ValueError('电脑端没有找到这个联系人的历史')
+        return packet()
+    exchange=Exchange(packet(),host='127.0.0.1',provider=provider,
+        catalog=lambda:[dict(name='Synthetic friend',platform='qq',kind='private')],
+        pair_ttl=60,session_ttl=600)
+    url=f'http://127.0.0.1:{exchange.server.server_port}/exchange'
+    def post(body):
+        with urllib.request.urlopen(urllib.request.Request(url,body,{'Content-Type':'application/json'}),timeout=3) as result:
+            value=decode(exchange.key,result.read(),'response')[0]
+            assert value.pop('request_nonce')==json.loads(body)['nonce']
+            return value
+    try:
+        history=post(encode(exchange.key,dict(action='history',name='Synthetic friend',platform='qq'),'request'))
+        assert history['ok'] and history['packet']==normalize_packet(packet())
+        listing=post(encode(exchange.key,dict(action='list'),'request'))
+        assert listing==dict(ok=True,sessions=[dict(name='Synthetic friend',platform='qq',kind='private')])
+        missing=post(encode(exchange.key,dict(action='history',name='Missing',platform='qq'),'request'))
+        assert not missing['ok'] and '没有找到' in missing['error']
     finally: exchange.close()
 
 
@@ -106,6 +132,9 @@ def test_qt_import_requires_same_target_pauses_generation_and_keeps_scope(tmp_pa
         other=copy.deepcopy(raw);other['session']['platform']='wechat'
         with pytest.raises(ValueError):pane.apply_transfer(other,target)
         assert len(pane._session_store.messages(target))==2
+        assert pane.history_catalog()[0]['name']=='Synthetic friend'
+        assert len(pane.history_packet('Synthetic friend(2\u6761\u65b0\u6d88\u606f)','qq')['messages'])==2
+        with pytest.raises(ValueError): pane.history_packet('Missing friend','qq')
     finally: pane.shutdown();pane.deleteLater();application.processEvents()
 
 

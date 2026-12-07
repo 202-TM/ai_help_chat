@@ -38,6 +38,13 @@ _CATALOG_LIMIT = 2000
 _STICKER_SUBTYPES = {"1", "2", "3", "7", "13"}
 
 
+def _history_name(value) -> str:
+    text = str(value or '').strip()
+    text = re.sub(r'[\(（\[【]\s*\d+\s*条?(?:新消息)?\s*[\)）\]】]', '', text)
+    text = re.sub(r'\s*\d+\s*条新消息\s*$', '', text)
+    return re.sub(r'\s+', '', text).casefold()
+
+
 def _is_valid_secret(value: str) -> bool:
     s = str(value or "").strip()
     if not s or len(s) < 4:
@@ -730,6 +737,7 @@ class QQGroupPane(QWidget):
             return
         self._active_title = title
         self._invalidate_range()
+        self._set_default_range_for(title)
         self.replyMode.blockSignals(True)
         mode = settings.session_reply_mode(self.profile_key_for(title))
         self.replyMode.setCurrentIndex(("inherit", "manual", "auto").index(mode) if mode in ("inherit", "manual", "auto") else 0)
@@ -739,7 +747,46 @@ class QQGroupPane(QWidget):
         self.contextCount.blockSignals(False)
         meta = self._meta_by_title[title]
         activity.log("选择", f"已选择「{meta['display_name']}」，等待设置日期后拉取")
-        self.status.setText(f"已选择「{meta['display_name']}」，设置起止日期后点击拉取")
+        self.status.setText(f"已选择「{meta['display_name']}」，日期已对齐最后消息，直接点击拉取")
+
+    def _set_default_range_for(self, title: str) -> None:
+        """Anchor a newly selected conversation to its latest available message."""
+        meta = self._meta_by_title.get(title) or {}
+        try:
+            last_ts = int(meta.get("last_ts") or 0)
+        except (TypeError, ValueError):
+            last_ts = 0
+        end = QDate.currentDate()
+        if last_ts > 0:
+            latest = QDate.fromString(datetime.fromtimestamp(last_ts).date().isoformat(), "yyyy-MM-dd")
+            if latest.isValid():
+                end = min(end, latest)
+        start = end.addDays(-max(0, settings.range_days() - 1))
+        for editor, value in ((self.dateFrom, start), (self.dateTo, end)):
+            editor.blockSignals(True)
+            editor.setDate(value)
+            editor.blockSignals(False)
+
+    def align_restored_range(self, title: str) -> bool:
+        """Repair a restored empty range that no longer covers the conversation."""
+        meta = self._meta_by_title.get(title) or {}
+        try:
+            last_ts = int(meta.get("last_ts") or 0)
+            bounds = date_bounds(self.dateFrom.date().toString("yyyy-MM-dd"),
+                                 self.dateTo.date().toString("yyyy-MM-dd"))
+        except (TypeError, ValueError):
+            return False
+        if not last_ts or bounds[0] <= last_ts < bounds[1]:
+            return False
+        key = self.profile_key_for(title)
+        try:
+            saved_rows = self._session_store.messages(key, history=bounds, live_from=None) if key else []
+        except (OSError, sqlite3.Error):
+            saved_rows = []
+        if saved_rows:
+            return False
+        self._set_default_range_for(title)
+        return True
 
     def selection_token(self):
         return (self._active_title, self._scope_revision, self._range_bounds) if self._scope_ready else None
@@ -764,6 +811,118 @@ class QQGroupPane(QWidget):
             date_from=self.dateFrom.date().toString('yyyy-MM-dd'), date_to=self.dateTo.date().toString('yyyy-MM-dd'),
             persona=profile['persona'], relation=profile['relation'], style=profile['my_tone'],
             context=settings.session_context(key), auto=settings.session_auto(key), context_from=self._context_from or 0), messages=rows))
+
+    def _stored_bounds(self, title):
+        if title == self._active_title and self._scope_ready and self._range_bounds:
+            return self._range_bounds, self._context_from
+        key = self.profile_key_for(title)
+        saved = self._session_store.scope(key) if key else None
+        if saved:
+            start, end, live = saved
+            if start and end and start < end:
+                return (int(start), int(end)), live
+        end = int(time.time() * 1000)
+        return (end - 30 * 86400000, end), None
+
+    def transfer_packet_for(self, title, *, refresh=False):
+        from core.session_transfer import normalize_packet, SCHEMA
+        if title not in self._meta_by_title:
+            raise ValueError('电脑端没有这个会话')
+        key = self.profile_key_for(title)
+        if not key:
+            raise ValueError('电脑端还没有这个会话的身份，无法同步')
+        meta = self._meta_by_title[title]
+        bounds, live_from = self._stored_bounds(title)
+        rows = self._session_store.messages(key, history=bounds, live_from=live_from)
+        rows = merge_messages([rows, self._cached_msgs.get(title, [])], limit=500, profile=key)
+        if refresh and not rows:
+            rows = self._local_history_rows(title)
+        rows = [dict(id=str(r['id']), ts=r['ts'], mine=bool(r.get('mine')), sender=r.get('sender', ''), text=r.get('text', ''))
+                for r in rows if r.get('text') and not r.get('revoked')]
+        profile = settings.profile_of(title, profile_key=key)
+        if refresh and rows:
+            start_ts = min(int(row['ts']) for row in rows)
+            end_ts = max(int(row['ts']) for row in rows)
+        else:
+            start_ts = bounds[0] / 1000
+            end_ts = max(bounds[0], bounds[1] - 1) / 1000
+        start_date = datetime.fromtimestamp(start_ts).date().isoformat()
+        end_date = datetime.fromtimestamp(end_ts).date().isoformat()
+        return normalize_packet(dict(
+            schema=SCHEMA,
+            session=dict(name=meta.get('display_name') or title, platform=meta.get('platform') or 'qq',
+                         profile=key, date_from=start_date, date_to=end_date,
+                         persona=profile['persona'], relation=profile['relation'], style=profile['my_tone'],
+                         context=settings.session_context(key), auto=settings.session_auto(key),
+                         context_from=live_from or 0),
+            messages=rows))
+
+    def _local_history_rows(self, title):
+        """Read the latest conversation rows directly from the local archive."""
+        meta = self._meta_by_title.get(title) or {}
+        if meta.get('platform') == 'wechat':
+            try:
+                return self.moect.read_messages(str(meta.get('peer') or ''), 45, raise_on_error=True)
+            except Exception:
+                return []
+        kind = str(meta.get('kind') or 'private')
+        peer = str(meta.get('peer') or '')
+        account = str(meta.get('account') or self.account or '')
+        if not (kind and peer and account and self.archive_db_path.is_file()):
+            return []
+        try:
+            with contextlib.closing(
+                sqlite3.connect(f"file:{self.archive_db_path.as_posix()}?mode=ro", uri=True,
+                                timeout=5, isolation_level=None)
+            ) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN DEFERRED")
+                try:
+                    sql = """SELECT m.*,
+                             coalesce(nullif(m.sender_name,''), m.sender_uin) display_sender
+                             FROM messages m
+                             WHERE m.account=? AND m.kind=? AND m.peer=? AND m.revoked=0
+                             ORDER BY m.ts DESC, m.id DESC LIMIT 45"""
+                    raw_rows = [dict(row) for row in db.execute(sql, (account, kind, peer))]
+                    raw_rows = _enrich_qq_rows_readonly(db, raw_rows, account)
+                finally:
+                    with contextlib.suppress(sqlite3.Error):
+                        db.execute("ROLLBACK")
+            return self._normalize_qq_rows(raw_rows)
+        except (OSError, sqlite3.Error):
+            return []
+
+    def history_catalog(self):
+        rows = []
+        for title, meta in self._meta_by_title.items():
+            key = self.profile_key_for(title)
+            if not key:
+                continue
+            rows.append(dict(name=self.display_name_for(title) or title,
+                             platform=str(meta.get('platform') or 'qq'),
+                             kind=str(meta.get('kind') or 'private')))
+        return rows
+
+    def history_packet(self, name, platform):
+        target = _history_name(name)
+        if not target:
+            raise ValueError('请先在手机选择要同步的联系人或群')
+        matches = []
+        for title, meta in self._meta_by_title.items():
+            if platform and str(meta.get('platform') or 'qq') != platform:
+                continue
+            for value in (title, meta.get('display_name'), meta.get('remark'), meta.get('nickname')):
+                if _history_name(value) == target:
+                    matches.append(title)
+                    break
+        if not matches:
+            raise ValueError('电脑端没有找到这个联系人的历史；请先在电脑端选中该会话并拉取一次')
+        if len(matches) > 1:
+            exact = [title for title in matches
+                     if _history_name(self.display_name_for(title) or title) == target]
+            if len(exact) == 1:
+                matches = exact
+        return self.transfer_packet_for(matches[0], refresh=True)
 
     def apply_transfer(self, packet, expected_key):
         from core.session_transfer import normalize_packet

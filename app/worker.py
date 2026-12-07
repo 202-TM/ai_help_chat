@@ -11,6 +11,7 @@ import numpy as np
 from app import chatapps
 from app.capture import Capture, chat_area, unminimize
 from app.ocr import Reader, read_title, similar
+from app.fill import window_identity
 
 
 def _err(q):
@@ -40,7 +41,7 @@ def run(q, hwnd, enabled, debug_on, app_key=None):
     cap = None
     readers = {}  # {会话名: Reader}，一个会话一套去重状态
     title, head = "", None  # 当前会话名 / 上一帧的头部像素
-    last_area = None  # 上次发给父进程的 4 元组，变了才再发一次
+    last_geometry = None
     warned = False  # 消息区识别失败是否已经报过，拖窗口时别每帧刷一条
     while True:
         if not enabled.is_set():
@@ -53,6 +54,7 @@ def run(q, hwnd, enabled, debug_on, app_key=None):
         if cap is None:
             try:
                 cap = Capture(hwnd, layout=app.layout)
+                last_geometry = None
             except Exception as e:
                 q.put(("dead", "无法开始采集：" + (" ".join(str(e).split())[:120] or type(e).__name__)))
                 enabled.clear()  # 自己清掉，下一圈就去等着，别一秒重试几十次
@@ -67,6 +69,9 @@ def run(q, hwnd, enabled, debug_on, app_key=None):
                 reader, lines = None, []  # 调试视图要用，消息区没认出来时就是空的
                 area = chat_area(full, layout=app.layout)  # 每次停稳都重算：拖完窗口布局会晚一拍才铺好，只按尺寸变化算一次会锁死
                 if area is None:
+                    if last_geometry is not None:
+                        q.put(("area", None, None))
+                        last_geometry = None
                     if not warned:
                         q.put(("status", "消息区认不出来（窗口太小？）"))
                         warned = True
@@ -75,9 +80,6 @@ def run(q, hwnd, enabled, debug_on, app_key=None):
                     cap.area = area  # 采集线程拿它做 diff
                     x0, y0, x1, y1, bg, y_pane = area
                     rect = (x0, y0, x1, y1)
-                    if rect != last_area:
-                        q.put(("area", rect))
-                        last_area = rect
                     crop = full[y_pane:y0, x0:x1]  # 头部：会话名在这里
                     if head is None or not np.array_equal(crop, head):  # 名字没动就别白跑一次 OCR
                         head = crop
@@ -89,6 +91,12 @@ def run(q, hwnd, enabled, debug_on, app_key=None):
                         if name != title:
                             title = name
                             q.put(("chat", title))
+                    pid, window_title = window_identity(hwnd)
+                    frame_size = (full.shape[1], full.shape[0])
+                    geometry = (rect, frame_size, title, pid, window_title)
+                    if geometry != last_geometry:
+                        q.put(("area", rect, dict(frame_size=frame_size, chat=title, pid=pid, window_title=window_title)))
+                        last_geometry = geometry
                     reader = readers.setdefault(title, Reader(app))
                     lines = reader.read(full[y0:y1, x0:x1], bg)
                     new = reader.new_lines(lines)

@@ -30,8 +30,6 @@ function fillScope() {
   $('to').value = scope?.dateTo || day(Date.now());
   $('listen').checked = scope ? scope.listenFrom > 0 : true;
   $('auto').checked = scope?.auto || false;
-  const imported=active.startsWith('import:');$('listen').disabled=imported;$('auto').disabled=imported;
-  if(imported){$('listen').checked=false;$('auto').checked=false;}
   $('limit').value = String(scope?.limit || 10);
   if (scope?.persona && window.CHAT_PERSONAS.some(p=>p.id===scope.persona)) $('persona').value = scope.persona;
   else $('persona').selectedIndex = 0;
@@ -39,15 +37,32 @@ function fillScope() {
   $('style').value = scope?.style || '';
   $('generate').disabled = !scope;
   $('save').disabled = !active;
-  $('peer-note').textContent = active.startsWith('import:') ? '此会话只有导入的上下文，可直接生成；若要接收新消息，请将内容导入真实通知会话，不能在此开启监听。' : active ? `${selected().kind} · 独立通知身份 ${active.slice(0,8)}；同名会话分别配置。` : '等待通知；没有通知就无法建立可选择的会话列表。';
+  renderPeerNote();
   renderReply();
+}
+function renderPeerNote() {
+  const peer = selected();
+  if (!active || !peer) {
+    $('peer-note').textContent = '还没有会话：点“载入电脑当前对话”立即导入，或在收到通知后从列表选择。';
+    return;
+  }
+  const scope = peer.session;
+  const count = peer.messageCount || 0;
+  const listening = Boolean(scope && scope.listenFrom > 0);
+  $('peer-note').textContent = listening
+    ? `${peer.kind} · 已累计 ${count} 条历史 · 增量监听中（请在 QQ/微信关闭该联系人免打扰，新消息会自动续写进历史）`
+    : `${peer.kind} · 已累计 ${count} 条历史 · 监听已暂停（开启“持续接收新消息”并关闭该联系人免打扰后，新消息会持续增量记录）`;
 }
 let replySignature = '';
 function renderReply() {
+  renderPeerNote();
   const scope = selected()?.session;
+  const contextCount = selected()?.messageCount || 0;
   $('generation').textContent = scope?.status || '保存后等待新消息，也可以手动生成。';
   const loading = /生成回复|准备生成|合并连续/.test(scope?.status || '');
   $('progress').hidden = !loading;
+  if (scope && contextCount > 0 && !(scope.candidates || []).length && !loading)
+    $('generation').textContent += ` · 已有 ${contextCount} 条上下文，可直接生成回复`;
   $('generate').disabled = !scope || loading;
   const signature = active + ':' + String(scope?.revision ?? '') + JSON.stringify(scope?.candidates || []);
   if (signature === replySignature) return;
@@ -68,7 +83,7 @@ function refresh() {
   if (document.hidden) return;
   try {
     snapshot = call('state');
-    $('connection').textContent = !snapshot.granted ? '尚未授权通知访问 · 前往接入与设置' : snapshot.connected ? '本机接收服务已连接 · 仅处理已选择的会话' : '通知接收服务已断开 · 重新授权或检查系统后台限制';
+    $('connection').textContent = !snapshot.granted ? '尚未授权通知访问 · 前往接入与设置' : snapshot.connected ? '本机接收服务已连接 · 仅处理已选择的会话' : '接收服务待系统唤醒 · 收到下一条新通知会自动连接，也可点“重新连接接收服务”';
     $('apps').textContent = `QQ：${snapshot.qqInstalled ? '已安装' : '未检测到'} / 微信：${snapshot.wechatInstalled ? '已安装' : '未检测到'}`;
     $('key-status').textContent = snapshot.model?.error || (snapshot.hasKey ? '密钥已加密保存，无需重新填写。' : '尚无可用密钥，请填写后保存。');
     if (!restored) {
@@ -95,6 +110,7 @@ function refresh() {
     }
     renderReply();
     updateTransfer();
+    updateBridge();
     $('save').disabled=!active;
     $('setup-reminder').hidden = Boolean(snapshot.setupComplete || guideActive);
     if (!snapshot.guideSeen && !sessionStorageUnavailableOnce) { sessionStorageUnavailableOnce = true; openGuide(); }
@@ -151,6 +167,7 @@ document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener
 $('source').onchange=()=>{peerSignature='';active='';pendingPeer='';refresh();fillScope();persistDraft();};
 $('peer').onchange=()=>{active=$('peer').value;fillScope();feedback('');persistDraft();};
 for (const [id,action] of [['permission','permission'],['get-key','getKey']]) $(id).onclick=()=>{try{persistDraft();call(action);}catch(error){feedback(error.message);}};
+$('rebind').onclick=()=>{try{call('rebind');feedback('已请求重新连接；若仍显示待唤醒，请在系统设置里关闭再打开本应用的通知访问。');setTimeout(refresh,800);}catch(error){feedback(error.message);}};
 $('key-form').onsubmit=event=>{
   event.preventDefault(); try{call('key',{key:$('key').value.trim(),provider:$('model-provider').value,base:$('model-base').value.trim(),model:$('model-name').value.trim(),redact:$('model-redact').checked});$('key').value='';feedback('模型与密钥已加密保存；原会话无需重新配置。');refresh();}catch(error){feedback(error.message);}
 };
@@ -158,12 +175,12 @@ $('scope-form').onsubmit=event=>{
   event.preventDefault();if(guideActive){$('guide-next').click();return;}if(busy)return;busy=true;
   try{
     validateScope();call('save',scopePayload());
-    feedback('会话设置已保存，接下来只等待这个会话的新消息。');refresh();
+    feedback('会话设置已保存；会从当前通知补齐已有上下文，补齐后可直接点“生成回复”。');refresh();
   }catch(error){feedback(error.message);}finally{busy=false;}
 };
 $('generate').onclick=()=>{try{call('generate',{id:active});feedback('已请求生成。');setTimeout(refresh,200);}catch(error){feedback(error.message);}};
 function scopePayload() {
-  return {id:active,source:$('source').value,dateFrom:$('from').value,dateTo:$('to').value,limit:Number($('limit').value),persona:$('persona').value,relation:$('relation').value,style:$('style').value,listen:$('listen').checked,auto:$('auto').checked};
+  return {id:active,source:$('source').value,dateFrom:$('from').value,dateTo:$('to').value,limit:Number($('limit').value),persona:$('persona').value,relation:$('relation').value,style:$('style').value,listen:$('listen').checked,auto:$('auto').checked,bridge:$('bridge-auto').checked};
 }
 function restoreDraft(draft) {
   for (const [name,id] of [['dateFrom','from'],['dateTo','to'],['persona','persona'],['relation','relation'],['style','style'],['limit','limit']]) {
@@ -261,6 +278,59 @@ function updateTransfer(){
   $('transfer-pull').disabled=!!state?.busy;$('transfer-push').disabled=!!state?.busy||!selected()?.session;
   $('transfer-accept').disabled=!state?.packet;
 }
+let bridgeInitialized=false;
+let bridgeImported='';
+function updateBridge(){
+  if(!bridgeInitialized){
+    if(snapshot?.bridgeLink) $('bridge-link').value=snapshot.bridgeLink;
+    $('bridge-auto').checked=snapshot?.bridgeAuto!==false;
+    bridgeInitialized=true;
+  }
+  const state=snapshot?.transfer||{};
+  if(state.importedId && state.importedId!==bridgeImported){
+    bridgeImported=state.importedId;pendingPeer=state.importedId;peerSignature='';setTimeout(refresh,250);
+  }
+  $('bridge-status').textContent=state.importBusy?state.importStatus:(state.historyBusy?state.historyStatus:(state.importedId?state.importStatus:(state.historyStatus||(snapshot?.bridgeLink?'已保存电脑连接，等待同步':'尚未连接电脑'))));
+  $('bridge-import').disabled=!!state.importBusy||!!state.historyBusy;
+  $('bridge-sync').disabled=!!state.historyBusy||!!state.importBusy||!active;
+  $('bridge-save').disabled=!!state.historyBusy;
+}
+$('bridge-import').onclick=()=>{
+  try{
+    const link=$('bridge-link').value.trim();
+    if(!link)throw new Error('请先粘贴电脑生成的配对链接');
+    call('bridgeSave',{link,auto:$('bridge-auto').checked});
+    call('bridgeImportCurrent',{link});
+    feedback('已请求载入电脑当前对话；完成后会自动切换到这个会话。');
+    refresh();
+  }catch(error){feedback(error.message);}
+};
+$('bridge-sync').onclick=()=>{
+  try{
+    const link=$('bridge-link').value.trim();
+    if(!link)throw new Error('请先粘贴电脑生成的配对链接');
+    call('bridgeSave',{link,auto:$('bridge-auto').checked});
+    call('bridgeSync',{link,id:active});
+    feedback('已请求从电脑同步当前会话历史；完成后会在下方显示补齐条数。');
+    refresh();
+  }catch(error){feedback(error.message);}
+};
+$('bridge-save').onclick=()=>{try{
+  call('bridgeSave',{link:$('bridge-link').value.trim(),auto:$('bridge-auto').checked});
+  feedback('电脑连接已保存在本机；以后选中同一联系人可直接同步。');
+  refresh();
+}catch(error){feedback(error.message);}};
+$('bridge-forget').onclick=()=>{try{
+  call('bridgeForget');$('bridge-link').value='';$('bridge-status').textContent='尚未连接电脑';
+  feedback('已断开电脑连接；已同步的历史仍保留在手机。');
+  refresh();
+}catch(error){feedback(error.message);}};
+$('bridge-link').onchange=()=>{try{
+  call('bridgeSave',{link:$('bridge-link').value.trim(),auto:$('bridge-auto').checked});
+}catch(error){feedback(error.message);}};
+$('bridge-auto').onchange=()=>{try{
+  call('bridgeSave',{link:$('bridge-link').value.trim(),auto:$('bridge-auto').checked});
+}catch(error){feedback(error.message);}};
 $('transfer-export').onclick=()=>{try{
   const result=call('transferExport',{id:active});$('transfer-json').value=JSON.stringify(result.packet,null,2);
   feedback('已准备当前会话的设置与最多 500 条上下文，不包含密钥。请仅分享给信任的设备。');
