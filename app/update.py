@@ -1,11 +1,20 @@
 # -*- coding: utf-8 -*-
-"""查 GitHub 最新 Release，只拿版本号和链接。离线/限流/GFW 一律返回 None，绝不抛异常、绝不重试。"""
+"""可选的 Release 更新检查。
+
+默认不联网：只有显式设置 ``AI_HELP_CHAT_UPDATE_API`` 为某个 GitHub-compatible
+``/releases/latest`` 地址时才查询。离线/限流/未配置一律返回 None，绝不抛异常、绝不重试。
+"""
 from __future__ import annotations
 
 import json
+import os
 import urllib.request
 
-_API = "https://api.github.com/repos/jev-chat/jev-chat-windows/releases/latest"
+UPDATE_ENV = "AI_HELP_CHAT_UPDATE_API"
+
+
+def _api_url() -> str:
+    return os.environ.get(UPDATE_ENV, "").strip()
 
 
 def parse_version(v: str) -> tuple[int, ...] | None:
@@ -23,9 +32,12 @@ def check_latest(current: str, timeout=6) -> tuple[str, str] | None:
     cur = parse_version(current)
     if cur is None:
         return None
+    api = _api_url()
+    if not api:
+        return None
     try:
-        req = urllib.request.Request(_API, headers={
-            "User-Agent": f"jev-chat-windows/{current}",
+        req = urllib.request.Request(api, headers={
+            "User-Agent": f"ai_help_chat/{current}",
             "Accept": "application/vnd.github+json",
         })
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -43,6 +55,7 @@ def check_latest(current: str, timeout=6) -> tuple[str, str] | None:
 
 if __name__ == "__main__":
     # 自测：不碰网络，monkeypatch urlopen。跑法：python -m app.update
+    import os
     from io import BytesIO
     from unittest.mock import patch
 
@@ -58,6 +71,12 @@ if __name__ == "__main__":
     assert parse_version("0.0.0-dev") is None
     assert parse_version("dev") is None
 
+    # 未配置更新地址时完全不发请求
+    with patch.dict(os.environ, {UPDATE_ENV: ""}, clear=False), \
+         patch("urllib.request.urlopen", _boom):
+        assert check_latest("1.0.0") is None
+
+    os.environ[UPDATE_ENV] = "https://api.github.com/repos/example/ai_help_chat/releases/latest"
     with patch("urllib.request.urlopen", _fake({"tag_name": "v9.9.9", "html_url": "https://x/release"})):
         assert check_latest("1.0.0") == ("9.9.9", "https://x/release")  # 新版本 → 元组
 
@@ -71,4 +90,5 @@ if __name__ == "__main__":
     with patch("urllib.request.urlopen", _boom):
         assert check_latest("0.0.0-dev") is None  # 开发版：根本不该走到 urlopen，_boom 也证明了这点
 
+    del os.environ[UPDATE_ENV]
     print("app/update.py 自测通过")

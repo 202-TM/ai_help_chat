@@ -1,0 +1,20 @@
+{
+  "relationship": "friends",
+  "context": 10,
+  "style": "",
+  "default_persona": "natural",
+  "range_days": 30,
+  "draft_provider": "deepseek",
+  "draft_model": "deepseek-flash",
+  "draft_base_url": "",
+  "key_owner": "",
+  "key_base_url": "",
+  "key_fingerprint": "",
+  "reply_target": false,
+  "auto_analyze": false,
+  "redact_sensitive": true,
+  "thinking": false,
+  "check_update": false,
+  "debug_view": false,
+  "app_profiles": {}
+}

@@ -1,0 +1,18 @@
+{
+  "account": "YOUR_QQ_UIN",
+  "port": 6296,
+  "source_token": "REPLACE_WITH_RANDOM_SOURCE_TOKEN",
+  "ui_token": "REPLACE_WITH_RANDOM_UI_TOKEN",
+  "lan_access": false,
+  "allowed_hosts": [],
+  "qqdump_dir": "C:/Path/To/QQ-Dump",
+  "profile_db": "C:/Path/To/QQ-Dump/data/YOUR_QQ_UIN/profile_info.db",
+  "message_db": "C:/Path/To/QQ-Dump/data/YOUR_QQ_UIN/nt_msg.db",
+  "media_roots": [
+    "C:/Users/YOU/Documents/Tencent Files/YOUR_QQ_UIN/nt_qq/nt_data",
+    "C:/Users/YOU/Documents/Tencent Files/YOUR_QQ_UIN/nt_qq/nt_temp"
+  ],
+  "max_image_bytes": 67108864,
+  "backfill_conversations": 20,
+  "backfill_pages": 3
+}

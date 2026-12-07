@@ -1,6 +1,5 @@
 from core import engine
-from core.jev_client import JevError
-from core.privacy import redact_messages, redact_text
+from core.privacy import redact_dossier, redact_messages, redact_text
 
 
 def test_redact_common_personal_data():
@@ -31,9 +30,6 @@ def test_engine_redacts_before_calling_models(monkeypatch):
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     seen = {}
 
-    def no_jev(*args, **kwargs):
-        raise JevError("no jev")
-
     def fake_judge(state, questions, spec, base_url, model, timeout, api_key=None):
         seen["state"] = state
         return {"answers": {}, "usage": {}}
@@ -44,7 +40,6 @@ def test_engine_redacts_before_calling_models(monkeypatch):
         seen["reply_to"] = kwargs.get("reply_to")
         return ["收到"]
 
-    monkeypatch.setattr(engine, "ask", no_jev)
     monkeypatch.setattr(engine, "_judge_llm", fake_judge)
     monkeypatch.setattr(engine, "draft_candidates", fake_draft)
     out = engine.analyze(
@@ -59,3 +54,21 @@ def test_engine_redacts_before_calling_models(monkeypatch):
     assert seen["messages"][0][1] == "打我 [手机号]"
     assert seen["messages"][0][2] == seen["reply_to"] == "群成员A"
     assert out["reply_to"] == "阿杰"
+
+
+def test_redact_dossier_drops_raw_samples_and_names():
+    result = redact_dossier({
+        "title": "阿杰",
+        "display_name": "阿杰",
+        "is_group": True,
+        "sample_rows": [("her", "阿杰 13800138000", "阿杰")],
+        "known_names": ["阿杰"],
+        "samples": ["阿杰: 阿杰 13800138000"],
+        "stats_note": "阿杰 13800138000",
+    })
+
+    assert "sample_rows" not in result
+    assert "known_names" not in result
+    rendered = "".join(result["samples"]) + result["stats_note"]
+    assert "13800138000" not in rendered
+    assert "阿杰" not in rendered

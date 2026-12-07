@@ -1,0 +1,8 @@
+plugins { id 'com.android.application' version '8.13.0' apply false }
+// Windows JVM test workers cannot resolve some non-ASCII output paths.
+// A caller may put outputs in an ASCII-only directory without moving source.
+allprojects {
+    if (providers.gradleProperty('chatBuildRoot').isPresent()) {
+        layout.buildDirectory = file(providers.gradleProperty('chatBuildRoot').get() + '/' + project.name)
+    }
+}

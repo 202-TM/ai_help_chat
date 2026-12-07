@@ -6,14 +6,14 @@
 
 只做两件事：``chat()`` 发一轮对话拿文本，``list_models()`` 列模型。
 base_url / key / model 全由调用方传，本层不认识任何厂商名——厂商表在 core/providers.py。
-出错一律转成 JevError，消息过脱敏。
+出错一律转成 ModelError，消息过脱敏。
 """
 from __future__ import annotations
 
 try:  # 当模块导入 / 当脚本直接跑 都能用
-    from .jev_client import JevError, _fail
+    from .errors import ModelError, _fail
 except ImportError:
-    from jev_client import JevError, _fail
+    from errors import ModelError, _fail
 
 # Anthropic 开思考模式时的预算：起草三句话用不上更多；max_tokens 必须比它大，下面会兜住
 _THINK_BUDGET = 2048
@@ -39,7 +39,7 @@ def chat(api_type: str, base_url: str | None, api_key: str, model: str, system: 
         return _anthropic(base_url, api_key, model, system, user_turns,
                           temperature, max_tokens, thinking, timeout)
     if api_type != "openai":
-        raise JevError(f"unsupported api_type: {api_type!r}")
+        raise ModelError(f"unsupported api_type: {api_type!r}")
     return _openai(base_url, api_key, model, system, user_turns,
                    temperature, max_tokens, extra_body, headers, timeout)
 
@@ -59,7 +59,7 @@ def _openai(base_url, api_key, model, system, user_turns, temperature, max_token
             stream=False,  # DeepSeek 要显式关；别家无所谓
             **({"extra_body": extra_body} if extra_body else {}))
     except Exception as exc:
-        _fail(exc, "起草")
+        _fail(exc, "起草", api_key=api_key)
     return resp.choices[0].message.content or ""
 
 
@@ -78,14 +78,14 @@ def _anthropic(base_url, api_key, model, system, user_turns, temperature, max_to
                                          messages=_turns(user_turns), max_tokens=max_tokens,
                                          **extra)
     except Exception as exc:
-        _fail(exc, "起草")
+        _fail(exc, "起草", api_key=api_key)
     # 开了思考的话前面还有 thinking 块，只取文本块
     return "".join(b.text for b in message.content if getattr(b, "type", "") == "text")
 
 
 def list_models(api_type: str, base_url: str | None, api_key: str,
                 timeout: float = 10, headers: dict | None = None) -> list[str]:
-    """某个地址上能用的模型 id，去重排序。失败抛 JevError，消息直接显示在设置页上。"""
+    """某个地址上能用的模型 id，去重排序。失败抛 ModelError，消息直接显示在设置页上。"""
     if api_type == "anthropic":
         import anthropic
 
@@ -94,7 +94,7 @@ def list_models(api_type: str, base_url: str | None, api_key: str,
                                          timeout=timeout, max_retries=1)
             ids = [m.id for m in client.models.list()]
         except Exception as exc:
-            _fail(exc, "取模型列表")
+            _fail(exc, "取模型列表", api_key=api_key)
     elif api_type == "openai":
         import openai
 
@@ -104,9 +104,9 @@ def list_models(api_type: str, base_url: str | None, api_key: str,
                                    **({"default_headers": headers} if headers else {}))
             ids = [m.id for m in client.models.list()]
         except Exception as exc:
-            _fail(exc, "取模型列表")
+            _fail(exc, "取模型列表", api_key=api_key)
     else:
-        raise JevError(f"unsupported api_type: {api_type!r}")
+        raise ModelError(f"unsupported api_type: {api_type!r}")
     return sorted(set(ids))
 
 
@@ -200,6 +200,6 @@ if __name__ == "__main__":
     try:
         chat("openai", "", "sk-secret", "m", "S", ["U"])
         raise SystemExit("应当抛错")
-    except JevError as e:
+    except ModelError as e:
         assert e.status == 401 and "密钥被拒" in str(e) and "sk-secret" not in str(e)
     print("llm ok")

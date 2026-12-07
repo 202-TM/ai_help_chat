@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""生成 docs/icon.ico（打包用的程序图标）：圆角绿底 + 白色 J。
+"""生成 docs/icon.ico（打包用的程序图标）：圆角绿底 + 白色 AI 字样。
 图标已经提交进仓库，只有想换颜色/字母时才需要重跑：python tools/make_icon.py"""
 import os
 
@@ -24,7 +24,7 @@ def main():
     img = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     d.rounded_rectangle((0, 0, 255, 255), radius=56, fill=GREEN)
-    d.text((128, 120), "J", font=font(168), fill="white", anchor="mm")  # anchor=mm：按字形居中，不用自己算 bbox
+    d.text((128, 120), "AI", font=font(118), fill="white", anchor="mm")  # anchor=mm：按字形居中
     img.save(OUT, sizes=SIZES)
     assert os.path.getsize(OUT) > 1024, OUT  # 多尺寸 ico 不可能只有几百字节，真写出来了才算数
     print(f"{OUT}  {os.path.getsize(OUT)} bytes  {len(SIZES)} sizes")

@@ -53,17 +53,20 @@ def who_said(chat, box, app: ChatApp = DEFAULT):
     绿底 → me；非绿且文字对底色对比度 ≥150 → her；其余（引用块、群里的发言人名、时间戳、系统提示、
     链接卡片描述——都是灰字，对比度 80~95）→ "gray"。
     实测：气泡正文对比度 178~208，me 绿泡 142~150，灰字 ≤ 93。深浅主题都靠这套。
-    哪种底色算 "me" 由 app.is_me 决定（微信绿 / KakaoTalk 黄）。
+    哪种底色算 "me" 由 app.is_me 决定（微信绿 / KakaoTalk 黄 / QQ 蓝）。
     墨高 = 框里最长一段连续有字的行数（OCR 框对小字有固定 padding、还会蹭到上下行，不能拿框高比大小）。"""
     xs, ys = [p[0] for p in box], [p[1] for p in box]
-    reg = chat[int(min(ys)):int(max(ys)), int(min(xs)):int(max(xs))].astype(int)
+    pad = app.probe_pad
+    ymin, ymax = max(0, int(min(ys)) - pad), min(chat.shape[0], int(max(ys)) + pad)
+    xmin, xmax = max(0, int(min(xs)) - pad), min(chat.shape[1], int(max(xs)) + pad)
+    reg = chat[ymin:ymax, xmin:xmax].astype(int)
     if reg.size == 0:
         return None, None, 0
     vals, cnt = np.unique(reg.reshape(-1, 3), axis=0, return_counts=True)
     bg = vals[cnt.argmax()]
     if cnt.max() / reg.shape[0] / reg.shape[1] < 0.45:
         # 文字必须落在平底色上：WGC 帧是精确像素，气泡/面板里众数颜色占 0.56~0.82，
-        # 头像/照片/表情包里只有 0.1~0.3——那是图片里的字（头像上的「借仲夏夜之梦」之类），不是消息。
+        # 头像/照片/表情包里只有 0.1~0.3——那是图片里的字，不是消息。
         # ponytail: 只对精确像素的帧成立；缩放/压缩过的截图（比如拿预览窗再截一次的图）底色会糊成几百种颜色，全会被当图片。
         return None, bg, 0
     diff = np.abs(reg @ [0.299, 0.587, 0.114] - bg @ [0.299, 0.587, 0.114])
@@ -71,7 +74,7 @@ def who_said(chat, box, app: ChatApp = DEFAULT):
     for r in (diff > 60).any(axis=1):
         best = best + 1 if r else 0
         ink_h = max(ink_h, best)
-    if app.is_me(bg):  # 自己的气泡：微信是绿色，KakaoTalk 是 #FEE500（见 app/chatapps.py）
+    if app.is_me(bg):  # 自己的气泡：微信绿、KakaoTalk #FEE500、QQ #0099FF（见 app/chatapps.py）
         return "me", bg, ink_h
     return ("her" if diff.max() >= 150 else "gray"), bg, ink_h
 
@@ -83,11 +86,34 @@ def similar(a, b):
     return len(a) == len(b) >= 3 and sum(x != y for x, y in zip(a, b)) <= 1  # 短句错一个字
 
 
+def qq_bubble_side(chat, box, background):
+    """Resolve custom QQ skins by a flat bubble's side; ambiguous bubbles are ignored."""
+    height, width = chat.shape[:2]
+    left, right = int(min(p[0] for p in box)), int(max(p[0] for p in box))
+    for y in (int(min(p[1] for p in box))-2, int(max(p[1] for p in box))+2):
+        if not 0 <= y < height or not 0 <= left < right < width:
+            continue
+        mask = np.abs(chat[y].astype(int) - background).sum(axis=1) <= 6
+        if not mask[left:right+1].all():
+            continue
+        a, b = left, right
+        while a > 0 and mask[a-1]:
+            a -= 1
+        while b < width-1 and mask[b+1]:
+            b += 1
+        if a <= width*.25 and b < width*.85:
+            return 'her'
+        if a > width*.25 and b >= width*.75:
+            return 'me'
+    return None
+
+
 class Reader:
     """一个会话一个 Reader：lh/seen 各自算各自的，切走再切回来不会把旧消息当新的重报一遍。"""
 
-    def __init__(self, app: ChatApp = DEFAULT):
+    def __init__(self, app: ChatApp = DEFAULT, *, geometry_side=False):
         self.app = app
+        self.geometry_side = geometry_side
         self.ocr = _engine(app)
         self.lh = None  # 正常气泡字高，头一帧定
         self.seen = []  # [(who, name, text)]，累计，封顶 500
@@ -127,6 +153,11 @@ class Reader:
                 # 字比正常气泡小得多 = 图片消息（截图/表情包）里的字，不是气泡
                 self.last_boxes.append(rect + ("image" if kind is None else "tiny", text))
                 continue
+            if self.geometry_side and self.app.key == 'qq':
+                kind = qq_bubble_side(chat, box, bg)
+                if kind is None:
+                    self.last_boxes.append(rect + ("uncertain", text))
+                    continue
             self.last_boxes.append(rect + (kind, text))
             raw.append((kind, name if kind == "her" else None, text, box[0][1], box[2][1], h))
         if not self.lh and len(raw) >= 3:

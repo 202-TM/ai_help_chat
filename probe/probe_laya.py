@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Laya 探针：本地决策模型能不能替掉 Jev/TypeSafe 做判断/排序。
+"""Laya 探针：本地决策模型能不能替掉在线模型做判断/排序。
 
     pip install laya
     PYTHONPATH=. python probe/probe_laya.py          # 项目根目录跑，要 import core.questions
