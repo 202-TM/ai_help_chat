@@ -857,6 +857,38 @@ def make_app(root, config):
         if hostname:
             allowed_hosts.add(f'{hostname}:{port}')
     allowed_origins = {'http://' + host for host in allowed_hosts}
+    web_sessions: dict[str, float] = {}
+    session_ttl = 12 * 3600
+
+    def _valid_cookie_session(request) -> bool:
+        sid = (request.cookies.get('qq_archive_sid') or '').strip()
+        if not sid:
+            return False
+        exp = web_sessions.get(sid)
+        if not exp or exp < time.time():
+            web_sessions.pop(sid, None)
+            return False
+        return True
+
+    async def create_web_session(request):
+        origin = request.headers.get('Origin')
+        if origin and origin not in allowed_origins:
+            raise web.HTTPForbidden()
+        sid = secrets.token_urlsafe(32)
+        now = time.time()
+        # Prune expired sessions and cap active sessions
+        for k in [k for k, v in web_sessions.items() if v < now]:
+            web_sessions.pop(k, None)
+        if len(web_sessions) >= 32:
+            oldest = min(web_sessions, key=web_sessions.get)
+            web_sessions.pop(oldest, None)
+        web_sessions[sid] = now + session_ttl
+        resp = web.json_response({'ok': True, 'ttl': session_ttl})
+        resp.set_cookie(
+            'qq_archive_sid', sid,
+            httponly=True, samesite='Strict', path='/', max_age=session_ttl,
+        )
+        return resp
 
     @web.middleware
     async def auth(request, handler):
@@ -870,12 +902,17 @@ def make_app(root, config):
             raise web.HTTPFound('/#token=' + quote(token_q, safe=''))
         if request.path == '/' or request.path.startswith('/static/'):
             return await handler(request)
-        bearer = request.headers.get('Authorization', '').removeprefix('Bearer ')
-        if not bearer or not hmac.compare_digest(bearer, config['ui_token']):
-            raise web.HTTPUnauthorized()
         origin = request.headers.get('Origin')
         if origin and origin not in allowed_origins:
             raise web.HTTPForbidden()
+        bearer = request.headers.get('Authorization', '').removeprefix('Bearer ')
+        has_bearer = bool(bearer and hmac.compare_digest(bearer, config['ui_token']))
+        if not has_bearer:
+            if not _valid_cookie_session(request):
+                raise web.HTTPUnauthorized()
+            # Cookie-authenticated mutating requests must carry a same-origin Origin header.
+            if request.method not in ('GET', 'HEAD', 'OPTIONS') and origin not in allowed_origins:
+                raise web.HTTPForbidden()
         return await handler(request)
 
     app = web.Application(middlewares=[auth], client_max_size=1024 * 1024)
@@ -884,6 +921,7 @@ def make_app(root, config):
     app.router.add_get('/health', archive.health)
     app.router.add_get('/onebot/{source}', archive.websocket)
     app.router.add_get('/', archive.index_page)
+    app.router.add_post('/api/auth/session', create_web_session)
     app.router.add_get('/api/status', archive.status)
     app.router.add_get('/api/assistant/status', archive.assistant_status)
     app.router.add_post('/api/assistant/key', archive.assistant_key_api)

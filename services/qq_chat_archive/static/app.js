@@ -1,19 +1,30 @@
 /* 移动优先的聊天归档界面：像素网格切屏、五类按钮、轻触音效。
    所有消息文本用 textContent 写入，不拼接 HTML。 */
-const TOKEN_KEY = 'qq_archive_ui_token';
+const LEGACY_TOKEN_KEY = 'qq_archive_ui_token';
 const SOUND_KEY = 'qq_archive_sound';
 const GUIDE_KEY = 'qq_archive_onboarding_v1';
 
-(() => {
+// Exchange URL/legacy token once for an HttpOnly SameSite=Strict session cookie; never persist tokens in localStorage.
+const authReady = (async () => {
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
   const q = new URLSearchParams(location.search);
-  const tok = hash.get('token') || q.get('token');
-  if (tok) {
-    localStorage.setItem(TOKEN_KEY, tok);
+  let legacy = '';
+  try { legacy = localStorage.getItem(LEGACY_TOKEN_KEY) || ''; localStorage.removeItem(LEGACY_TOKEN_KEY); } catch (_) { }
+  const tok = hash.get('token') || q.get('token') || legacy;
+  if (hash.get('token') || q.get('token')) {
     const clean = new URLSearchParams(location.search);
     clean.delete('token');
     const search = clean.toString();
     history.replaceState(null, '', location.pathname + (search ? '?' + search : ''));
+  }
+  if (tok) {
+    try {
+      await fetch('/api/auth/session', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Authorization: 'Bearer ' + tok },
+      });
+    } catch (_) { /* Subsequent API calls will report 401 if auth failed */ }
   }
 })();
 
@@ -61,12 +72,12 @@ function markGuideSeen() {
 }
 
 function authHeaders(extra = {}) {
-  const tok = localStorage.getItem(TOKEN_KEY) || '';
-  return tok ? { ...extra, Authorization: 'Bearer ' + tok } : { ...extra };
+  return { ...extra };
 }
 
 async function api(path, options = {}) {
-  const r = await fetch(path, { ...options, headers: authHeaders(options.headers || {}) });
+  await authReady;
+  const r = await fetch(path, { ...options, credentials: 'same-origin', headers: authHeaders(options.headers || {}) });
   if (r.status === 401) throw new Error('鉴权失效，请通过启动脚本重新打开归档页面');
   if (!r.ok) {
     let detail = '';
@@ -470,7 +481,8 @@ function renderMessage(message, showPeer) {
 
 async function attachAuthImage(img, link, id) {
   try {
-    const response = await fetch('/images/' + id, { headers: authHeaders() });
+    await authReady;
+    const response = await fetch('/images/' + id, { credentials: 'same-origin', headers: authHeaders() });
     if (!response.ok) return;
     const url = URL.createObjectURL(await response.blob());
     state.blobs.push(url);

@@ -1,10 +1,20 @@
-# ai_help_chat
+# ai_help_chat（星音 · AI 聊天回复助手）
 
-要在 Codex 中按会话、日期和关键词查询本机 QQ 或微信记录，可使用仓库自带的 [ai-help-chat-query 技能](.agents/skills/ai-help-chat-query/SKILL.md)。
+> 本地隐私优先的 **Windows + Android 双端 AI 聊天回复助手**（面向 QQ / 微信）：只读取你显式选中的单一会话，支持**本轮聊天目的与话术改写/对话引导**、**PC UIA 控件安全填入**、**手机端电脑历史直连 + 非免打扰增量增长**与**双端内置更新机制**。候选仅供确认，**绝不自动发送任何消息**。
 
-聊天回复辅助：读取当前聊天窗口（本地离线 OCR），判断对方意图、情绪和风险，生成 3 条候选回复，填入输入框；**发送永远手动**。
+- **最新稳定版**：[v0.2.0 Release](https://github.com/202-TM/ai_help_chat/releases/latest)（Windows 安装版 `setup.exe` / 便携版 `pc-win64.zip` / Android 独立版 `android.apk` / `SHA256SUMS.txt`）
+- **核心文档**：[首次配置](docs/FIRST_RUN.md) · [跨端能力对照](docs/CLIENT_PARITY.md) · [实时接入](docs/REALTIME_ASSISTANT.md) · [PC UIA 填入说明](docs/FILL_FIX.md) · [Android 归并回填与增量增长](docs/ANDROID_BACKFILL.md) · [v0.2.0 更新说明](docs/RELEASE_0.2.0.md)
+- **本机记录查询技能**：要在 Codex / Agent 中按会话、日期和关键词只读查询本机 QQ 或微信记录，可使用仓库自带的 [ai-help-chat-query 技能](.agents/skills/ai-help-chat-query/SKILL.md)。
 
-本仓库为当前本地个人开发版本，主要特性：
+### v0.2.0 核心特性一览
+
+- **用户级目的与话术引导（双端）**：除纯 AI 辅助对话外，支持随时输入「本轮聊天目的」与「想发的话术原稿」，在发送前本地脱敏后，一次性产出围绕目的/润色改写的 3 条候选、**话术改进要点**与**下一步对话引导建议**。
+- **PC UIA 控件安全填入**：独立子进程按语义定位聊天输入控件（带超时与回收），优先 `ValuePattern.SetValue`，不支持时控件聚焦粘贴并读回确认，保留已有草稿、防重复与防错联系人；已实机验证 QQ NT 独立窗口，微信 4.x 硬件渲染层安全提示手动粘贴。
+- **Android 独立 App + 电脑历史直连非免打扰增量增长**：独立运行的 Android 原生应用，支持通知会话归并与上下文回填；点击「载入电脑当前对话」经局域网 AES-GCM 加密导入历史并自动开启增量监听，用户在 QQ/微信关闭该联系人「消息免打扰」后，新消息持续续写进同一份历史记录。
+- **双端应用内更新机制**：PC 端默认对接官方 GitHub Release API，支持手动检查与 **SHA-256 强制校验**下载安装器；Android 端支持启动静默检查、顶部更新横幅与设置页手动检查，一键跳转受信任 GitHub 链接下载覆盖升级。
+- **模型与隐私底座**：统一 OpenAI / Anthropic 兼容接口（内置 DeepSeek、Kimi、智谱 GLM、通义千问、硅基流动等预设）；8 种会话级对话人格；默认发送前本地脱敏（手机号/邮箱/证件/群昵称）；绝不自动发送、不碰转账/红包。
+
+以下为底层架构与详细功能说明：
 
 - 移除 OpenRouter 接入，判断和起草都不再依赖 OpenRouter。
 - 起草层统一为两种 **API 类型**：`openai`（OpenAI Chat Completions 兼容）和 `anthropic`（Anthropic Messages 兼容）。
