@@ -47,7 +47,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             thinking: bool = False, api_key: str | None = None,
             redact_sensitive: bool = True, *, fast_mode: bool = False,
             is_group: bool | None = None,
-            known_names: list[str] | None = None) -> dict:
+            known_names: list[str] | None = None,
+            user_goal: str = "", user_draft: str = "") -> dict:
     """messages: [(from, text)] from ∈ {her, me}，最新一条在最后；
     群聊里可以带第三项 name（说这句话的人），单聊不带。
 
@@ -66,10 +67,16 @@ def analyze(messages: list, relationship: str, model: str | None = None,
         raise ModelError(f"{spec.name} 需要先选择模型")
     name_map: dict[str, str] = {}
     model_reply_to = reply_to
+    model_goal = str(user_goal or "").strip()[:300]
+    model_draft = str(user_draft or "").strip()[:400]
     if redact_sensitive:
         messages, model_reply_to = redact_messages(messages, reply_to, known_names=known_names, name_map_out=name_map)
         relationship = redact_text(relationship, name_map=name_map)
         style = redact_text(style, name_map=name_map)
+        if model_goal:
+            model_goal = redact_text(model_goal, name_map=name_map)
+        if model_draft:
+            model_draft = redact_text(model_draft, name_map=name_map)
     else:
         # Normalize any 4-tuple (who, text, sender, known_names) down to 2/3-tuple
         messages = [
@@ -95,6 +102,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             thinking=thinking,
             is_group=is_grp,
             timeout=timeout,
+            user_goal=model_goal,
+            user_draft=model_draft,
         )
         res["reply_to"] = reply_to
         return res
@@ -111,11 +120,19 @@ def analyze(messages: list, relationship: str, model: str | None = None,
     except ModelError:
         pass
 
-    candidates = draft_candidates(messages, relationship, provider=provider, model=model,
-                                  base_url=base_url, timeout=timeout, keep=context,
-                                  reply_to=model_reply_to, style=style, thinking=thinking,
-                                  guidance=guidance_text(answers) if judged else None,
-                                  api_key=api_key)
+    coaching: dict = {}
+    draft_kwargs = dict(
+        provider=provider, model=model,
+        base_url=base_url, timeout=timeout, keep=context,
+        reply_to=model_reply_to, style=style, thinking=thinking,
+        guidance=guidance_text(answers) if judged else None,
+        api_key=api_key,
+    )
+    if model_goal or model_draft:
+        draft_kwargs["user_goal"] = model_goal
+        draft_kwargs["user_draft"] = model_draft
+        draft_kwargs["coaching_out"] = coaching
+    candidates = draft_candidates(messages, relationship, **draft_kwargs)
     if not candidates:  # 注入过滤可以把起草结果全扔掉
         raise ModelError("起草结果没有可用候选回复")
 
@@ -143,7 +160,7 @@ def analyze(messages: list, relationship: str, model: str | None = None,
         except (TypeError, ValueError):
             scores[idx] = 0.0
 
-    return {
+    out = {
         "candidates": candidates,
         "best_index": best_index,
         "best_reply": candidates[best_index],
@@ -152,6 +169,9 @@ def analyze(messages: list, relationship: str, model: str | None = None,
         "usage": usage,
         "reply_to": reply_to,
     }
+    if coaching:
+        out["coaching"] = coaching
+    return out
 
 
 if __name__ == "__main__":

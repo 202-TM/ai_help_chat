@@ -153,11 +153,37 @@ def _line(m) -> str:
     return f"{name if who == 'her' and name else who}: {text}"
 
 
+def _parse_coaching_response(content: str) -> tuple[list[str], dict]:
+    """Parse JSON object {candidates, rewrite_tip, dialogue_guide} or fall back to candidate list."""
+    cleaned = re.sub(r"^```(?:json)?|```$", "", (content or "").strip(), flags=re.MULTILINE).strip()
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start >= 0 and end > start:
+        try:
+            obj = json.loads(cleaned[start : end + 1])
+            if isinstance(obj, dict) and isinstance(obj.get("candidates"), list):
+                got = [_clean(str(x)) for x in obj["candidates"]]
+                got = [g for g in got if g][:3]
+                coaching = {}
+                tip = str(obj.get("rewrite_tip") or "").strip()[:240]
+                guide = str(obj.get("dialogue_guide") or "").strip()[:260]
+                if tip:
+                    coaching["rewrite_tip"] = tip
+                if guide:
+                    coaching["dialogue_guide"] = guide
+                if got:
+                    return got, coaching
+        except Exception:
+            pass
+    return _parse_candidates(content), {}
+
+
 def draft_candidates(messages: list, relationship: str, provider: str = "deepseek",
                      model: str | None = None, base_url: str | None = None,
                      timeout: float = 30, keep: int = 10,
                      reply_to: str | None = None, style: str = "", thinking: bool = False,
-                     guidance: str | None = None, api_key: str | None = None) -> list[str]:
+                     guidance: str | None = None, api_key: str | None = None,
+                     user_goal: str = "", user_draft: str = "",
+                     coaching_out: dict | None = None) -> list[str]:
     """messages: [(from, text)] 或 [(from, text, name)]，from ∈ {her, me}，name = 群里的发言人；
     只看最近 keep 条。返回最多 3 条中文候选（过滤后可能是 0 条，调用方要处理）。
 
@@ -166,6 +192,9 @@ def draft_candidates(messages: list, relationship: str, provider: str = "deepsee
     thinking: 思考模式，默认关（慢且贵）；开了模型会先想再写。设置里的开关。
     guidance: 判断小抄（core.questions.guidance_text），空就是盲起草。
     api_key: 由设置层确认过归属的 key；源码工具直接运行时才从环境变量取。
+    user_goal: 本轮聊天目的/想达成的意图，非空时候选围绕该目的生成并产出对话引导。
+    user_draft: 用户准备发的原始话术，非空时围绕原意润色改写并给出改进要点。
+    coaching_out: 可选输出字典，用于接收 {goal, rewrite_tip, dialogue_guide}。
     provider ∈ DRAFT_PROVIDERS；model=None 用该来源的默认模型；base_url 只有自定义来源要传。"""
     spec = get_draft(provider)
     transcript = "\n".join(_line(m) for m in messages[-keep:])
@@ -187,21 +216,55 @@ def draft_candidates(messages: list, relationship: str, provider: str = "deepsee
         user += f"\n\n这是群聊。你要回复的是「{reply_to}」的话，三条候选都对 TA 说，不要@别人。"
     if guidance and guidance.strip():
         user += f"\n\n{guidance.strip()}"
-    user += "\n\n输出恰好 3 条候选，JSON 数组，每条一句。"
+    goal_clean = str(user_goal or "").strip()[:300]
+    draft_clean = str(user_draft or "").strip()[:400]
+    want_coaching = coaching_out is not None and bool(goal_clean or draft_clean)
+    if goal_clean:
+        user += (
+            f"\n\n本轮聊天目的（我明确想达成的意图）：{goal_clean}\n"
+            "三条候选都要围绕这个目的推进，同时保持自然、不生硬、符合双方关系分寸。"
+        )
+    if draft_clean:
+        user += (
+            f"\n\n我原本想发的话术草稿：{draft_clean}\n"
+            "请在保留我真实意思的前提下，结合上下文与关系改进润色为 3 条更自然、得体、表达更有分寸的候选回复。"
+        )
+    if want_coaching:
+        system = (
+            SYSTEM.rsplit("输出：", 1)[0]
+            + "输出：只输出一个严格合法的 JSON 对象（不要用 Markdown 代码块包裹），结构如下：\n"
+            + "{\"candidates\":[\"候选1\",\"候选2\",\"候选3\"],"
+            + "\"rewrite_tip\":\"一句话指出原话术怎么改更自然得体（若未提供原话则写本轮表达要点）\","
+            + "\"dialogue_guide\":\"一句话给出接下来该如何引导对话、对方回复后怎么接的建议\"}"
+        )
+        user += "\n\n请按上述 JSON 对象格式输出 3 条候选以及简短的 rewrite_tip 和 dialogue_guide。"
+    else:
+        system = SYSTEM
+        user += "\n\n输出恰好 3 条候选，JSON 数组，每条一句。"
     key = api_key if api_key is not None else _api_key(LLM_ENV)
     extra = spec.extra(thinking) if spec.extra else None
     thinking_now = bool(thinking and (extra or spec.api_type == "anthropic"))
     # 1.0：DeepSeek / Kimi / GLM / 百川等兼容接口都接受的安全上界。
     # 只有真正支持思考的来源才放大 max_tokens，避免普通接口被无谓抬高上限。
     call = lambda turns: chat(  # noqa: E731 —— 三个参数会变，其余每次都一样
-        spec.api_type, base_url or spec.base, key, model or spec.default, SYSTEM, turns,
-        temperature=1.0, max_tokens=4000 if thinking_now else 400, thinking=thinking_now,
+        spec.api_type, base_url or spec.base, key, model or spec.default, system, turns,
+        temperature=1.0, max_tokens=4000 if thinking_now else (700 if want_coaching else 400),
+        thinking=thinking_now,
         extra_body=extra,
         headers=spec.headers, timeout=timeout)
 
     content = call([user])
     her_recent = _her_recent(messages)
-    cands = _sanitize(_parse_candidates(content), suspects, her_recent)
+    if want_coaching:
+        raw_cands, parsed_coaching = _parse_coaching_response(content)
+        if goal_clean:
+            parsed_coaching["goal"] = goal_clean
+        if draft_clean:
+            parsed_coaching["draft"] = draft_clean
+        coaching_out.update(parsed_coaching)
+    else:
+        raw_cands = _parse_candidates(content)
+    cands = _sanitize(raw_cands, suspects, her_recent)
     if len(cands) < 3:
         # 模型偶尔只给 1~2 条（V4.1 Flash 实测会把三条揉成一条）。带着它的回答追问一次，要补齐的那几条。
         need = 3 - len(cands)

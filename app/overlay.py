@@ -338,6 +338,10 @@ class Overlay:
         self.targets = {}  # {会话名: ([发言人], 当前回复对象)}
         self._chat = ""  # 微信当前开着的会话
         self._shown = ""  # 界面上正在看的会话（浏览时和上面不一样）
+        self._coaching_inputs: dict[str, tuple[str, str]] = {}
+        self._update_info: dict | None = None
+        self.on_check_update = None
+        self.on_install_update = None
         self.win = _MainWindow(self._relayout)
         self.win.setObjectName("assistantWindow")
         self.win.setWindowTitle("ai_help_chat")
@@ -386,6 +390,11 @@ class Overlay:
         update_row.setSpacing(8)
         self.updateLabel = _label("", 12, _GREEN, True)
         update_row.addWidget(self.updateLabel, 1)
+        self.updateInstallBtn = bind(ui.make_button("primary"), "下载安装")
+        self.updateInstallBtn.setFixedHeight(24)
+        self.updateInstallBtn.clicked.connect(lambda: self._update_info and self.on_install_update and self.on_install_update(self._update_info))
+        self.updateInstallBtn.hide()
+        update_row.addWidget(self.updateInstallBtn)
         self.updateLink = bind(HyperlinkButton("", "", self.updateBar), "去下载")
         self.updateLink.setFixedHeight(24)
         update_row.addWidget(self.updateLink)
@@ -673,6 +682,55 @@ class Overlay:
         self.personaCard.hide()
         body.addWidget(self.personaCard)
 
+        coach_bar = QHBoxLayout()
+        coach_bar.setSpacing(6)
+        coach_bar.addWidget(_tlabel("目的引导", 11, _MUTED))
+        self.coachSummary = _label("未设置 · 纯 AI 辅助对话", 12, ui.TEXT_SOFT)
+        coach_bar.addWidget(self.coachSummary, 1)
+        self.coachToggleBtn = bind(ui.make_button("ghost"), "设置目的/改写")
+        self.coachToggleBtn.setFixedHeight(26)
+        self.coachToggleBtn.clicked.connect(self._toggle_coach_editor)
+        coach_bar.addWidget(self.coachToggleBtn)
+        body.addLayout(coach_bar)
+
+        self.coachCard = _Surface()
+        cbox = QVBoxLayout(self.coachCard)
+        cbox.setContentsMargins(12, 10, 12, 10)
+        cbox.setSpacing(6)
+        goal_row = QHBoxLayout()
+        goal_row.setSpacing(6)
+        goal_row.addWidget(_tlabel("目的", 11, _MUTED))
+        self.goalEdit = LineEdit()
+        self.goalEdit.setMaxLength(300)
+        self.goalEdit.setPlaceholderText("本轮想达成的意图（如：委婉拒绝加班 / 约周末吃饭）")
+        self.goalEdit.textChanged.connect(self._store_coaching_input)
+        self.goalEdit.returnPressed.connect(self._apply_coaching_and_analyze)
+        goal_row.addWidget(self.goalEdit, 1)
+        cbox.addLayout(goal_row)
+        draft_row = QHBoxLayout()
+        draft_row.setSpacing(6)
+        draft_row.addWidget(_tlabel("草稿", 11, _MUTED))
+        self.draftEdit = LineEdit()
+        self.draftEdit.setMaxLength(400)
+        self.draftEdit.setPlaceholderText("想发的话术原稿（可选，帮你润色改写并给引导）")
+        self.draftEdit.textChanged.connect(self._store_coaching_input)
+        self.draftEdit.returnPressed.connect(self._apply_coaching_and_analyze)
+        draft_row.addWidget(self.draftEdit, 1)
+        cbox.addLayout(draft_row)
+        cbtns = QHBoxLayout()
+        cbtns.setSpacing(8)
+        self.applyCoachBtn = bind(ui.make_button("primary"), "按此目的生成")
+        self.applyCoachBtn.setFixedHeight(28)
+        self.applyCoachBtn.clicked.connect(self._apply_coaching_and_analyze)
+        cbtns.addWidget(self.applyCoachBtn, 1)
+        self.clearCoachBtn = bind(ui.make_button("ghost"), "清空")
+        self.clearCoachBtn.setFixedHeight(28)
+        self.clearCoachBtn.clicked.connect(self._clear_coaching_input)
+        cbtns.addWidget(self.clearCoachBtn)
+        cbox.addLayout(cbtns)
+        self.coachCard.hide()
+        body.addWidget(self.coachCard)
+
         self.status = _label("", 12, _MUTED)
         body.addWidget(self.status)
         analyze_row = QHBoxLayout()
@@ -891,8 +949,17 @@ class Overlay:
         bind(self.updateSwitch, "启动时检查更新", "setAccessibleName")
         update_row.addWidget(self.updateSwitch)
         box.addLayout(update_row)
+        check_now_row = QHBoxLayout()
+        check_now_row.setSpacing(8)
+        self.updateStatusLabel = _label(f"当前版本 v{VERSION}", 12, _MUTED)
+        check_now_row.addWidget(self.updateStatusLabel, 1)
+        self.checkUpdateBtn = bind(ui.make_button("secondary"), "立即检查更新")
+        self.checkUpdateBtn.setFixedHeight(28)
+        self.checkUpdateBtn.clicked.connect(lambda: self.on_check_update and self.on_check_update())
+        check_now_row.addWidget(self.checkUpdateBtn)
+        box.addLayout(check_now_row)
         box.addWidget(self._hint(
-            "只向 GitHub 查最新版本号，不发送任何数据。国内访问 GitHub 慢的话关掉也行。"
+            "向 GitHub 查询最新正式版；发现新版本支持 SHA-256 校验后下载并拉起安装向导，不发送聊天数据。"
         ))
         debug_row = QHBoxLayout()
         debug_row.addWidget(_tlabel("调试视图", 13), 1)
@@ -2041,11 +2108,24 @@ class Overlay:
         if self.on_toggle_capture:
             self.on_toggle_capture(on)
 
-    def set_update(self, latest, url):
-        """main.py 后台线程查到比当前新的版本才会调这个。只显示版本号和 Release 链接，别的什么都没有。"""
-        bind(self.updateLabel, lambda: T("有新版本 v{version}").format(version=latest))
+    def set_update(self, latest, url, info=None):
+        """main.py 后台线程查到比当前新的版本时调用；有 setup_url 时展示校验下载安装按钮。"""
+        self._update_info = dict(info) if isinstance(info, dict) else {"version": latest, "url": url}
+        bind(self.updateLabel, lambda v=latest: T("有新版本 v{version}").format(version=v))
         self.updateLink.setUrl(url)
+        has_setup = bool(self._update_info.get("setup_url"))
+        self.updateInstallBtn.setVisible(has_setup)
+        self.updateInstallBtn.setEnabled(True)
+        bind(self.updateLink, "查看说明" if has_setup else "去下载")
+        self.updateStatusLabel.setText(f"发现新版本 v{latest}（当前 v{VERSION}）")
+        self.checkUpdateBtn.setEnabled(True)
         self.updateBar.show()
+
+    def set_update_status(self, text: str, *, busy: bool = False):
+        self.updateStatusLabel.setText(text)
+        self.checkUpdateBtn.setEnabled(not busy)
+        if self.updateInstallBtn.isVisible():
+            self.updateInstallBtn.setEnabled(not busy)
 
     def set_capture(self, on, reason=""):
         """父进程回报的状态：只改界面，不回调（不然和父进程来回打架）。reason 为空用默认说明。"""
@@ -2245,9 +2325,73 @@ class Overlay:
             if was_following and not self._busy:
                 self.set_status(f"已手动锁定「{title}」，勾选右侧“自动跟随”可恢复追踪")
 
+    def _toggle_coach_editor(self):
+        opening = not self.coachCard.isVisible()
+        self.coachCard.setVisible(opening)
+        bind(self.coachToggleBtn, "收起" if opening else "设置目的/改写")
+        if opening:
+            self.goalEdit.setFocus()
+
+    def _apply_coaching_and_analyze(self):
+        self._store_coaching_input()
+        self.coachCard.hide()
+        bind(self.coachToggleBtn, "设置目的/改写")
+        if self.on_quick_analyze:
+            self.on_quick_analyze()
+
+    def _refresh_coaching_summary(self):
+        goal = self.goalEdit.text().strip()
+        draft = self.draftEdit.text().strip()
+        parts = []
+        if goal:
+            parts.append("目的：" + (goal[:14] + "…" if len(goal) > 14 else goal))
+        if draft:
+            parts.append("含原话草稿")
+        text = " · ".join(parts) if parts else "未设置 · 纯 AI 辅助对话"
+        self.coachSummary.setText(text)
+        color = ui.TEXT if parts else _MUTED
+        qss = f"BodyLabel {{ color: {color}; background: transparent; }}"
+        setCustomStyleSheet(self.coachSummary, qss, qss)
+
+    def _store_coaching_input(self, *_args):
+        key = self._shown or self._chat or ""
+        goal = self.goalEdit.text().strip()
+        draft = self.draftEdit.text().strip()
+        if key:
+            if goal or draft:
+                self._coaching_inputs[key] = (goal, draft)
+            else:
+                self._coaching_inputs.pop(key, None)
+        self._refresh_coaching_summary()
+
+    def _clear_coaching_input(self):
+        self.goalEdit.clear()
+        self.draftEdit.clear()
+        key = self._shown or self._chat or ""
+        if key:
+            self._coaching_inputs.pop(key, None)
+        self._refresh_coaching_summary()
+
+    def _sync_coaching_input_ui(self, title: str):
+        goal, draft = self._coaching_inputs.get(title or "", ("", ""))
+        self.goalEdit.blockSignals(True)
+        self.draftEdit.blockSignals(True)
+        self.goalEdit.setText(goal)
+        self.draftEdit.setText(draft)
+        self.goalEdit.blockSignals(False)
+        self.draftEdit.blockSignals(False)
+        self._refresh_coaching_summary()
+
+    def user_coaching_input(self, title: str | None = None) -> tuple[str, str]:
+        target = title if title is not None else (self._shown or self._chat or "")
+        if target and target == (self._shown or self._chat or ""):
+            return self.goalEdit.text().strip(), self.draftEdit.text().strip()
+        return self._coaching_inputs.get(target or "", ("", ""))
+
     def _switch_to(self, title):
         """换正在看的会话：记录、对方最近说、条数、人设、上次的建议一起换过去。"""
         self._shown = title
+        self._sync_coaching_input_ui(title)
         archived = is_archived_chat(title)
         # Keep captureSwitch accessible even when viewing archived chats so OCR windows (e.g. KakaoTalk) remain discoverable
         self.captureSwitch.setVisible(True)
@@ -2366,6 +2510,15 @@ class Overlay:
              if reply_to else T("对话参考"))
         answers = result.get("answers") or {}
         reading = result.get("goutou") or {}
+        coaching = result.get("coaching") or {}
+        coaching_lines = []
+        if coaching.get("goal"):
+            coaching_lines.append("本轮目的 · " + str(coaching["goal"]))
+        if coaching.get("rewrite_tip"):
+            coaching_lines.append("话术改进 · " + str(coaching["rewrite_tip"]))
+        if coaching.get("dialogue_guide"):
+            coaching_lines.append("对话引导 · " + str(coaching["dialogue_guide"]))
+        coaching_suffix = ("\n" + "\n".join(coaching_lines)) if coaching_lines else ""
         if reading:
             action_line = reading.get("action") or _choice(answers, "best_action")
             intent_prefix = "当前语境 · " if is_group else "当前意思 · "
@@ -2373,14 +2526,15 @@ class Overlay:
             facts = reading.get("facts") or []
             if facts:
                 intent_body += "\n要点 · " + "；".join(facts[:3])
+            intent_body += coaching_suffix
             bind(self.summary, lambda line=action_line: line)
             bind(self.intent, lambda body=intent_body: body)
             conf = (result.get("strategy_decision") or {}).get("confidence")
             bind(self.tension, lambda c=conf: f"把握 {c:.0%}" if isinstance(c, (int, float)) else "")
         else:
             bind(self.summary, lambda: T("建议：") + _choice(answers, "best_action"))
-            bind(self.intent, lambda: T("可能意图 · ") + _choice(answers, "true_intent") +
-                                     "\n" + T("可能需要 · ") + _choice(answers, "she_needs"))
+            bind(self.intent, lambda suffix=coaching_suffix: T("可能意图 · ") + _choice(answers, "true_intent") +
+                                     "\n" + T("可能需要 · ") + _choice(answers, "she_needs") + suffix)
             score = (answers.get("danger_level") or {}).get("score")
             valid_score = isinstance(score, (int, float)) and isfinite(score) and 0 <= score <= 9
             bind(self.tension, lambda: f"{T('紧张度')} {score:.0f}/9" if valid_score else "")
@@ -2390,7 +2544,7 @@ class Overlay:
             qss = f"BodyLabel {{ color: {color}; background: transparent; }}"
             setCustomStyleSheet(self.tension, qss, qss)
         self.empty.setVisible(not self.cands and not is_archived_chat(self._shown))
-        self.insight.setVisible(bool(self.cands) or bool(reading))
+        self.insight.setVisible(bool(self.cands) or bool(reading) or bool(coaching_lines))
         self.referenceNote.setVisible(bool(self.cands) and not self._compact)
         updated_at = datetime.now().strftime("%H:%M")
         bind(self.updated, lambda: updated_at + " " + T("更新"))

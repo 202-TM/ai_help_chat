@@ -68,6 +68,14 @@ public final class MainActivity extends Activity {
     private boolean installed(String pkg) {
         try { getPackageManager().getPackageInfo(pkg, 0); return true; } catch (Exception ignored) { return false; }
     }
+    private String appVersionName() {
+        try {
+            String name = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return name == null ? "" : name;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
     private boolean notificationGranted() {
         String enabled = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
         String component = new ComponentName(this, ChatNotificationService.class).flattenToString();
@@ -127,8 +135,10 @@ public final class MainActivity extends Activity {
                         }
                         String activePeer = getPreferences(0).getString("activePeer", "");
                         try { activePeer = LocalStore.get(MainActivity.this).canonicalPeer(activePeer); } catch (Exception ignored) { }
+                        UpdateChecker.checkAsync(appVersionName(), false);
                         return new JSONObject().put("ok", true).put("peers", LocalStore.get(MainActivity.this).peers())
-                            .put("model", model).put("transfer", LanClient.state()).put("hasKey", hasKey).put("granted", granted).put("connected", ChatNotificationService.connected)
+                            .put("model", model).put("transfer", LanClient.state()).put("update", UpdateChecker.state(appVersionName()))
+                            .put("hasKey", hasKey).put("granted", granted).put("connected", ChatNotificationService.connected)
                             .put("qqInstalled", installed("com.tencent.mobileqq")).put("wechatInstalled", installed("com.tencent.mm"))
                             .put("bridgeLink", getPreferences(0).getString("bridgeLink", ""))
                             .put("bridgeAuto", getPreferences(0).getBoolean("bridgeAuto", true))
@@ -179,7 +189,14 @@ public final class MainActivity extends Activity {
                         }
                         break;
                     case "markReplied": LocalStore.get(MainActivity.this).markReplied(data.getString("id")); break;
-                    case "generate": DraftEngine.schedule(MainActivity.this, data.getString("id"), true); break;
+                    case "generate": {
+                        String peerId = data.getString("id");
+                        if (data.has("goal") || data.has("draft")) {
+                            LocalStore.get(MainActivity.this).saveCoachingInput(peerId, data.optString("goal", ""), data.optString("draft", ""));
+                        }
+                        DraftEngine.schedule(MainActivity.this, peerId, true);
+                        break;
+                    }
                     case "permission": runOnUiThread(MainActivity.this::openNotificationSettings); break;
                     case "rebind":
                         lastRebindAttempt = System.currentTimeMillis();
@@ -188,6 +205,13 @@ public final class MainActivity extends Activity {
                             if (!ChatNotificationService.connected) runOnUiThread(MainActivity.this::openNotificationSettings);
                         }, 1200);
                         break;
+                    case "checkUpdate": UpdateChecker.checkAsync(appVersionName(), true); break;
+                    case "openUpdate": {
+                        String url = data.optString("url", "").trim();
+                        if (!UpdateChecker.isTrustedUrl(url)) throw new IllegalArgumentException("更新链接不在受信任的 GitHub 域名内");
+                        runOnUiThread(() -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))));
+                        break;
+                    }
                     case "getKey": runOnUiThread(() -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://platform.deepseek.com/api_keys")))); break;
                     case "setupDraft": SetupState.saveDraft(MainActivity.this, data); break;
                     case "uiPrefs":

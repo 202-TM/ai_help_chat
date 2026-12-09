@@ -409,9 +409,41 @@ final class LocalStore extends SQLiteOpenHelper {
         }
         return result;
     }
+    synchronized void saveCoachingInput(String peer, String goal, String draft) throws Exception {
+        JSONObject stored = session(peer);
+        if (stored == null) throw new IllegalArgumentException("请先保存当前会话后再设置本轮目的或话术");
+        String cleanGoal = goal == null ? "" : goal.trim();
+        if (cleanGoal.length() > 300) cleanGoal = cleanGoal.substring(0, 300);
+        String cleanDraft = draft == null ? "" : draft.trim();
+        if (cleanDraft.length() > 400) cleanDraft = cleanDraft.substring(0, 400);
+        if (cleanGoal.equals(stored.optString("goal", "")) && cleanDraft.equals(stored.optString("draft", ""))) return;
+        JSONObject config = new JSONObject(stored.toString());
+        config.remove("revision"); config.remove("status"); config.remove("candidates");
+        config.put("goal", cleanGoal).put("draft", cleanDraft);
+        config.remove("coaching");
+        ContentValues row = new ContentValues();
+        row.put("config", config.toString());
+        row.put("revision", stored.optLong("revision") + 1);
+        getWritableDatabase().update("sessions", row, "id=?", new String[]{peer});
+    }
     synchronized void update(String peer, long revision, String status, JSONArray candidates) {
+        update(peer, revision, status, candidates, null);
+    }
+    synchronized void update(String peer, long revision, String status, JSONArray candidates, JSONObject coaching) {
         ContentValues row = new ContentValues(); row.put("status", status);
         if (candidates != null) row.put("candidates", candidates.toString());
+        if (coaching != null) {
+            try {
+                JSONObject stored = session(peer);
+                if (stored != null && stored.optLong("revision") == revision) {
+                    JSONObject config = new JSONObject(stored.toString());
+                    config.remove("revision"); config.remove("status"); config.remove("candidates");
+                    if (coaching.length() > 0) config.put("coaching", coaching);
+                    else config.remove("coaching");
+                    row.put("config", config.toString());
+                }
+            } catch (Exception ignored) { }
+        }
         getWritableDatabase().update("sessions", row, "id=? AND revision=?", new String[]{peer, ""+revision});
     }
     synchronized void markReplied(String id) {

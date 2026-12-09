@@ -35,6 +35,8 @@ function fillScope() {
   else $('persona').selectedIndex = 0;
   $('relation').value = scope?.relation || '';
   $('style').value = scope?.style || '';
+  $('user-goal').value = scope?.goal || '';
+  $('user-draft').value = scope?.draft || '';
   $('generate').disabled = !scope;
   $('save').disabled = !active;
   renderPeerNote();
@@ -63,6 +65,13 @@ function renderReply() {
   $('progress').hidden = !loading;
   if (scope && contextCount > 0 && !(scope.candidates || []).length && !loading)
     $('generation').textContent += ` · 已有 ${contextCount} 条上下文，可直接生成回复`;
+  const coach = scope?.coaching || null;
+  const coachLines = [];
+  if (coach?.goal) coachLines.push(`本轮目的：${coach.goal}`);
+  if (coach?.rewriteTip) coachLines.push(`话术改进：${coach.rewriteTip}`);
+  if (coach?.dialogueGuide) coachLines.push(`对话引导：${coach.dialogueGuide}`);
+  $('coaching').hidden = coachLines.length === 0;
+  $('coaching').textContent = coachLines.join('\n');
   $('generate').disabled = !scope || loading;
   const signature = active + ':' + String(scope?.revision ?? '') + JSON.stringify(scope?.candidates || []);
   if (signature === replySignature) return;
@@ -111,6 +120,7 @@ function refresh() {
     renderReply();
     updateTransfer();
     updateBridge();
+    updateReleaseState();
     $('save').disabled=!active;
     $('setup-reminder').hidden = Boolean(snapshot.setupComplete || guideActive);
     if (!snapshot.guideSeen && !sessionStorageUnavailableOnce) { sessionStorageUnavailableOnce = true; openGuide(); }
@@ -178,7 +188,8 @@ $('scope-form').onsubmit=event=>{
     feedback('会话设置已保存；会从当前通知补齐已有上下文，补齐后可直接点“生成回复”。');refresh();
   }catch(error){feedback(error.message);}finally{busy=false;}
 };
-$('generate').onclick=()=>{try{call('generate',{id:active});feedback('已请求生成。');setTimeout(refresh,200);}catch(error){feedback(error.message);}};
+$('generate').onclick=()=>{try{call('generate',{id:active,goal:$('user-goal').value.trim(),draft:$('user-draft').value.trim()});feedback('已请求生成。');setTimeout(refresh,200);}catch(error){feedback(error.message);}};
+$('clear-coach').onclick=()=>{$('user-goal').value='';$('user-draft').value='';feedback('已清空本轮目的与话术草稿。');};
 function scopePayload() {
   return {id:active,source:$('source').value,dateFrom:$('from').value,dateTo:$('to').value,limit:Number($('limit').value),persona:$('persona').value,relation:$('relation').value,style:$('style').value,listen:$('listen').checked,auto:$('auto').checked,bridge:$('bridge-auto').checked};
 }
@@ -347,5 +358,28 @@ for(const [id,action] of [['transfer-pull','lanPull'],['transfer-push','lanPush'
 };
 
 $('mark-replied').onclick=()=>{try{call('markReplied',{id:active});refresh();feedback('已清除候选和待生成任务；没有发送消息。');}catch(error){feedback(error.message);}};
+
+function updateReleaseState(){
+  const info=snapshot?.update;
+  if(!info)return;
+  $('update-status').textContent=info.status||`当前版本 v${info.currentVersion||''}`;
+  $('update-check').disabled=Boolean(info.busy);
+  const url=info.apkUrl||info.releaseUrl||'';
+  const show=Boolean(info.hasUpdate && url);
+  $('update-download').hidden=!show;
+  $('update-banner').hidden=!show;
+  if(show){
+    $('update-banner-text').textContent=`发现新版本 v${info.latestVersion}（当前 v${info.currentVersion}），可覆盖升级保留会话。`;
+  }
+}
+$('update-check').onclick=()=>{try{call('checkUpdate');feedback('正在检查 GitHub 最新正式版…');setTimeout(refresh,400);}catch(error){feedback(error.message);}};
+for(const id of ['update-download','update-banner-open'])$(id).onclick=()=>{
+  try{
+    const info=snapshot?.update||{};
+    const url=info.apkUrl||info.releaseUrl||'';
+    if(!url)throw new Error('暂无可下载的新版本链接');
+    call('openUpdate',{url});
+  }catch(error){feedback(error.message);}
+};
 
 $('transfer-target').onchange=()=>{active=$('transfer-target').value;pendingPeer='';const peer=selected();if(peer)$('source').value=peer.platform;peerSignature='';refresh();$('peer').value=active;fillScope();};

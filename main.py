@@ -184,7 +184,7 @@ def initialize_capture():
                    if ov.qqGroup.configured else "请先配置消息来源并选择会话；需要屏幕识别时手动开启采集")
 
 
-def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names):
+def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names, user_goal="", user_draft=""):
     try:
         out = analyze(
             msgs, cfg["relationship"],
@@ -199,6 +199,8 @@ def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names):
             thinking=cfg["thinking"],
             is_group=is_group,
             known_names=known_names,
+            user_goal=user_goal,
+            user_draft=user_draft,
         )
         results.put(("ok", out, title, revision))
         activity.log(
@@ -213,10 +215,35 @@ def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names):
         results.put(("err", f"{T('分析失败: ')}{e}", title, revision))
 
 
-def check_update_bg():
-    r = update.check_latest(VERSION)
-    if r:
-        update_result.put(r)
+def check_update_bg(manual: bool = False):
+    try:
+        info = update.check_release(VERSION)
+        if info:
+            update_result.put(("found", info))
+        elif manual:
+            update_result.put(("latest", VERSION))
+    except Exception as e:
+        if manual:
+            update_result.put(("err", str(e)))
+
+
+def start_manual_update_check():
+    ov.set_update_status("正在检查 GitHub 最新版本…", busy=True)
+    threading.Thread(target=check_update_bg, kwargs={"manual": True}, daemon=True).start()
+
+
+def install_update_bg(info: dict):
+    try:
+        path = update.download_verified_installer(info)
+        update_result.put(("downloaded", path))
+    except Exception as e:
+        update_result.put(("install_err", str(e)))
+
+
+def start_update_install(info: dict):
+    ov.set_update_status(f"正在下载并校验 v{info.get('version', '')} 安装包…", busy=True)
+    ov.set_status("正在后台下载并校验新版安装包，完成后将拉起安装向导…", "busy")
+    threading.Thread(target=install_update_bg, args=(dict(info),), daemon=True).start()
 
 
 def start_analyze(title, msgs, *, silent=False):
@@ -249,12 +276,13 @@ def start_analyze(title, msgs, *, silent=False):
     is_group = chatapps.is_archived_group(title) if archived else bool(chat["senders"])
     reply_to = target_of(title) if settings.reply_target() else None
     known_names = list(ov.known_names_of(title)) if hasattr(ov, "known_names_of") else []
+    user_goal, user_draft = ov.user_coaching_input(title) if hasattr(ov, "user_coaching_input") else ("", "")
     activity.log(
         "模型",
         f"请求模型 · {cfg['provider_name']} / {cfg['model'] or '默认'} · 会话「{title}」",
         level="busy",
     )
-    _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group, known_names)
+    _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group, known_names, user_goal, user_draft)
 
 
 def quick_analyze():
@@ -621,8 +649,23 @@ def tick():
         _probe_foreground_follow()
         _process_pending_auto()
         while not update_result.empty():
-            latest, url = update_result.get()
-            ov.set_update(latest, url)
+            kind, payload = update_result.get()
+            if kind == "found":
+                ov.set_update(payload["version"], payload["url"], info=payload)
+            elif kind == "latest":
+                ov.set_update_status(f"当前已是最新版本 v{payload}", busy=False)
+            elif kind == "downloaded":
+                ov.set_update_status("安装包校验通过，正在启动安装向导…", busy=False)
+                ov.set_status("新版安装包 SHA-256 校验通过，已启动安装向导", "success")
+                try:
+                    os.startfile(payload)
+                except Exception as e:
+                    ov.set_update_status(f"已下载至 {payload}，请手动运行（{e}）", busy=False)
+            elif kind == "install_err":
+                ov.set_update_status(f"下载或校验失败：{payload}", busy=False)
+                ov.set_status(f"更新下载失败：{payload}", "error")
+            elif kind == "err":
+                ov.set_update_status(f"检查更新失败：{payload}", busy=False)
         while not extras.empty():
             kind, payload, title, pkey, start_rev, selection = extras.get()
             summarizing_persona.discard(title)
@@ -744,6 +787,8 @@ if __name__ == "__main__":
     if not settings.has_key() and not guide_opened:
         ov.set_status("请先在设置中配置模型", "warning")
         ov.after(0, ov.open_settings)
+    ov.on_check_update = start_manual_update_check
+    ov.on_install_update = start_update_install
     if settings.check_update() and update.parse_version(VERSION):
         threading.Thread(target=check_update_bg, daemon=True).start()
     ov.after(50, tick)
