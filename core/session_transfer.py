@@ -25,7 +25,7 @@ def normalize_packet(value):
                (('name', 120), ('platform', 16), ('profile', 240), ('relation', 400), ('style', 200))}
     if session['platform'] not in ('qq', 'wechat'):
         raise ValueError('请选择 QQ 或微信会话')
-    session.update(date_from=start, date_to=end, context=max(3, min(30, int(source.get('context', 10)))),
+    session.update(date_from=start, date_to=end, context=max(3, min(500, int(source.get('context', 10)))),
                    persona=normalize(source.get('persona')), auto=source.get('auto') is True)
     session['context_from'] = max(0, min(4102444799, int(source.get('context_from') or 0)))
     messages, seen = [], set()

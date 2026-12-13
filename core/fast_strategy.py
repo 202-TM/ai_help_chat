@@ -115,6 +115,8 @@ def fast_analyze(
     timeout: float = 25,
     user_goal: str = "",
     user_draft: str = "",
+    recalled_history: list[dict] | None = None,
+    extra_notes: list[str] | None = None,
 ) -> dict:
     """Single-shot unified analysis + 3 natural reply candidates across OpenAI/Anthropic providers."""
     if not is_group and explicit_boundary(messages):
@@ -212,6 +214,13 @@ def fast_analyze(
         "可选策略：" + json.dumps(criteria, ensure_ascii=False)
     )
     payload = {"relationship": relationship, "transcript": transcript}
+    if recalled_history:
+        payload["earlier_related_history"] = [
+            {"date": r.get("date", ""), "speaker": "me" if r.get("mine") else r.get("sender", "对方"), "text": str(r.get("text") or "")[:240]}
+            for r in recalled_history[:8]
+        ]
+    if extra_notes:
+        payload["user_supplementary_notes"] = [str(n)[:300] for n in extra_notes[-8:] if str(n).strip()]
     if samples:
         payload["my_usual_tone_samples"] = samples
     if style.strip():

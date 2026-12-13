@@ -28,7 +28,7 @@ from core import llm, personas, providers
 from core.questions import CHOICE_LABELS
 from app.i18n import LANGUAGES, T, bind
 
-_LOG_LINES = 300
+_LOG_LINES = 500
 _MUTED = ui.MUTED
 _GREEN = ui.RED
 _RELATIONSHIPS = [
@@ -297,6 +297,7 @@ class Overlay:
                  on_archive_synced=None, on_archive_load_failed=None, on_archive_fetch_done=None,
                  on_view_changed=None, is_busy_of=None, can_auto_switch=None, on_follow_toggled=None,
                  on_auto_persona=None, on_persona_changed=None,
+                 on_copilot_send=None, on_context_changed=None,
                  archive_config=None, moect_root=None):
         """result_of(会话名) → 那个会话上次的结果或 None；切着看别的会话时用它把旧结果放回来。
         on_target_change(会话名, 人名) → 用户在群里挑了回复对象。
@@ -321,6 +322,10 @@ class Overlay:
         self.on_follow_toggled = on_follow_toggled
         self.on_auto_persona = on_auto_persona
         self.on_persona_changed = on_persona_changed
+        self.on_copilot_send = on_copilot_send
+        self.on_context_changed = on_context_changed
+        self._copilot_logs = {}
+        self._pending_memories = {}
         self.result_of = result_of
         self._onboarding_dialog = None
         self._ocr_history_open = False
@@ -666,8 +671,14 @@ class Overlay:
         self.inlineBackgroundEdit.setFixedHeight(68)
         pbox.addWidget(self.inlineBackgroundEdit)
         self.inlineToneEdit = LineEdit()
-        self.inlineToneEdit.setPlaceholderText("我对 TA 平时的口吻（可选，如：不加标点随意互怼 / 称呼张老师礼貌简明）")
+        self.inlineToneEdit.setPlaceholderText("我对 TA 平时的口吻（可选，如：不加标点随意互怼 / 称呼老师礼貌简明）")
         pbox.addWidget(self.inlineToneEdit)
+        self.inlineMemoriesEdit = PlainTextEdit()
+        self.inlineMemoriesEdit.setPlaceholderText(
+            "长期补充记忆（可选，每行一条；在下方“参谋对话”里点“存入记忆”也会自动写入这里）"
+        )
+        self.inlineMemoriesEdit.setFixedHeight(58)
+        pbox.addWidget(self.inlineMemoriesEdit)
         pbtns = QHBoxLayout()
         pbtns.setSpacing(8)
         self.savePersonaBtn = bind(ui.make_button("primary"), "保存设定")
@@ -734,13 +745,88 @@ class Overlay:
         self.status = _label("", 12, _MUTED)
         body.addWidget(self.status)
         analyze_row = QHBoxLayout()
-        analyze_row.setSpacing(8)
+        analyze_row.setSpacing(6)
+        self.inlineContextBox = EditableComboBox()
+        self.inlineContextBox.addItems([f"上下文 {v} 条" for v in settings.CONTEXT_PRESETS])
+        self.inlineContextBox.setText(f"上下文 {settings.context()} 条")
+        self.inlineContextBox.setFixedWidth(124)
+        self.inlineContextBox.setFixedHeight(32)
+        self.inlineContextBox.setAccessibleName("当前会话上下文消息条数")
+        self.inlineContextBox.setToolTip("选择或直接输入 3～500 条消息上限，回车立即生效")
+        self.inlineContextBox.currentIndexChanged.connect(lambda _: self._apply_inline_context())
+        self.inlineContextBox.returnPressed.connect(self._apply_inline_context)
+        analyze_row.addWidget(self.inlineContextBox)
+        self.copilotToggleBtn = bind(ui.make_button("secondary"), "参谋对话")
+        self.copilotToggleBtn.setToolTip("展开参谋对话框：用自然语言补充线下背景、询问历史分析或微调候选回复")
+        self.copilotToggleBtn.clicked.connect(self._toggle_copilot_card)
+        analyze_row.addWidget(self.copilotToggleBtn)
+        analyze_row.addStretch(1)
         self.quickButton = bind(ui.make_button("primary"), "立即生成建议")
         bind(self.quickButton, "直接用当前会话最新上下文极速生成 3 条候选回复", "setToolTip")
         self.quickButton.clicked.connect(lambda: self.on_quick_analyze and self.on_quick_analyze())
-        analyze_row.addStretch(1)
         analyze_row.addWidget(self.quickButton)
         body.addLayout(analyze_row)
+
+        self.copilotCard = _Surface()
+        cbox = QVBoxLayout(self.copilotCard)
+        cbox.setContentsMargins(12, 10, 12, 10)
+        cbox.setSpacing(7)
+        ctop = QHBoxLayout()
+        self.copilotTitle = _tlabel("参谋对话 · 补充背景与调优", 13, ui.TEXT, True)
+        ctop.addWidget(self.copilotTitle, 1)
+        self.clearCopilotBtn = bind(ui.make_button("ghost"), "清空对话")
+        self.clearCopilotBtn.setFixedHeight(24)
+        self.clearCopilotBtn.clicked.connect(self._clear_copilot_chat)
+        ctop.addWidget(self.clearCopilotBtn)
+        close_copilot = _tool(FIF.CLOSE, "收起参谋对话", lambda: self.copilotCard.hide(), self.copilotCard)
+        close_copilot.setFixedSize(24, 24)
+        ctop.addWidget(close_copilot)
+        cbox.addLayout(ctop)
+        self.copilotView = PlainTextEdit()
+        self.copilotView.setReadOnly(True)
+        self.copilotView.setFixedHeight(120)
+        self.copilotView.setPlaceholderText(
+            "通过对话告诉军师额外背景、潜台词或改写要求（例如：“其实昨天线下已经把初稿给他了，帮我顺着问下进度”）。\n"
+            "军师会直接回复你的分析，并同步重出下方 3 条候选回复；长期有效的背景还可一键存入该联系人档案。"
+        )
+        self.recallCheck = CheckBox("索引本会话，起草时引用相关历史")
+        self.recallCheck.setToolTip(
+            "在本机保存当前会话的消息索引。生成回复时，模型可收到同一会话中当前日期范围以外的相关片段。"
+            "关闭后停止自动索引和引用，已有索引保留。"
+        )
+        self.recallCheck.clicked.connect(self._set_history_recall)
+        cbox.addWidget(self.recallCheck)
+        cbox.addWidget(self.copilotView)
+        self.memoryBanner = QWidget()
+        mrow = QHBoxLayout(self.memoryBanner)
+        mrow.setContentsMargins(0, 0, 0, 0)
+        mrow.setSpacing(6)
+        self.memoryBannerLabel = _label("", 11, ui.OK)
+        mrow.addWidget(self.memoryBannerLabel, 1)
+        self.acceptMemoryBtn = bind(ui.make_button("secondary"), "存入长期记忆")
+        self.acceptMemoryBtn.setFixedHeight(26)
+        self.acceptMemoryBtn.clicked.connect(self._accept_pending_memory)
+        mrow.addWidget(self.acceptMemoryBtn)
+        self.memoryBanner.hide()
+        cbox.addWidget(self.memoryBanner)
+        crow = QHBoxLayout()
+        crow.setSpacing(6)
+        self.copilotInput = LineEdit()
+        self.copilotInput.setPlaceholderText("补充隐情、追问局势或提出修改意见（回车发送）…")
+        self.copilotInput.returnPressed.connect(self._send_copilot)
+        crow.addWidget(self.copilotInput, 1)
+        self.copilotSendBtn = bind(ui.make_button("primary"), "发送")
+        self.copilotSendBtn.setFixedHeight(32)
+        self.copilotSendBtn.clicked.connect(self._send_copilot)
+        crow.addWidget(self.copilotSendBtn)
+        self.copilotSaveFactBtn = bind(ui.make_button("secondary"), "记入档案")
+        self.copilotSaveFactBtn.setFixedHeight(32)
+        self.copilotSaveFactBtn.setToolTip("将输入框里的事实直接永久存入该联系人的长期记忆档案")
+        self.copilotSaveFactBtn.clicked.connect(self._save_typed_memory_directly)
+        crow.addWidget(self.copilotSaveFactBtn)
+        cbox.addLayout(crow)
+        self.copilotCard.hide()
+        body.addWidget(self.copilotCard)
         self.progress = IndeterminateProgressBar()
         self.progress.setFixedHeight(3)
         self.progress.hide()
@@ -900,14 +986,14 @@ class Overlay:
         box.addWidget(self._hint("候选本来就照着你最近发的消息模仿；这里可以再补一句你自己的口吻。"))
         context_label = _tlabel("参考上下文", 13)
         box.addWidget(context_label)
-        self.contextBox = ComboBox()
-        self.contextBox.addItems([str(value) for value in range(3, 31)])
+        self.contextBox = EditableComboBox()
+        self.contextBox.addItems([str(value) for value in settings.CONTEXT_PRESETS])
         self.contextBox.setFixedHeight(34)
         bind(self.contextBox, "参考的最近消息条数", "setAccessibleName")
         context_label.setBuddy(self.contextBox)
         box.addWidget(self.contextBox)
         box.addWidget(self._hint(
-            "生成和判断时看最近这么多条消息。太少会丢上下文，太多会稀释重点，建议 6–12。"
+            "生成和判断时默认看最近这么多条消息（支持输入 3–500 任意整数，也可在首页按会话单独调整）。"
         ))
         target_row = QHBoxLayout()
         target_row.addWidget(_tlabel("群聊指定回复对象", 13), 1)
@@ -1411,7 +1497,7 @@ class Overlay:
         self.relEdit.setText(relationship if _RELATIONSHIPS[index][1] is None else "")
         self.relEdit.setVisible(_RELATIONSHIPS[index][1] is None)
         self.styleEdit.setText(settings.style())
-        self.contextBox.setCurrentIndex(max(0, min(27, settings.context() - 3)))
+        self.contextBox.setText(str(settings.context()))
         self.targetSwitch.setChecked(settings.reply_target())
         self.autoSwitch.setChecked(settings.auto_analyze())
         self.redactSwitch.setChecked(settings.redact_sensitive())
@@ -1448,8 +1534,9 @@ class Overlay:
                 self._settings_feedback(lambda: T("{name} 请先获取并选择一个模型。").format(name=name), error=True)
                 group.modelBox.setFocus()
                 return
+        parsed_ctx = self._parse_context_value(self.contextBox.text(), settings.context())
         try:
-            settings.save(relationship, self.contextBox.currentIndex() + 3,
+            settings.save(relationship, parsed_ctx,
                           draft_provider_text=draft_provider,
                           llm_key_text=self.draft.keyEdit.text().strip() or None,
                           draft_model_text=self.draft.modelBox.text().strip(),
@@ -1469,7 +1556,7 @@ class Overlay:
         activity.log(
             "设置",
             f"模型设置已保存 · {self.draft.table[draft_provider].name} / "
-            f"{self.draft.modelBox.text().strip()} · 上下文 {self.contextBox.currentIndex() + 3} 条",
+            f"{self.draft.modelBox.text().strip()} · 上下文 {parsed_ctx} 条",
             level="success",
         )
         self.setupButton.hide()
@@ -1642,6 +1729,11 @@ class Overlay:
         self.qqGroup.start_background_sync()
 
     def shutdown(self):
+        try:
+            activity.bus().entry_added.disconnect(self._on_activity_entry)
+            activity.bus().cleared.disconnect(self._on_activity_cleared)
+        except (RuntimeError, TypeError):
+            pass
         self.qqGroup.shutdown()
 
     def auto_follow_enabled(self) -> bool:
@@ -1657,6 +1749,9 @@ class Overlay:
         t = title if title is not None else self._shown
         if t and is_archived_chat(t):
             return self.qqGroup.known_names_for(t)
+        if t:
+            senders = list(self.targets.get(t, ([], None))[0])
+            return [t] if not senders else senders
         return []
 
     def is_chat_loading(self, title: str) -> bool:
@@ -1946,12 +2041,14 @@ class Overlay:
         self.inlineRelationBox.blockSignals(False)
         self.inlineBackgroundEdit.setPlainText(bg)
         self.inlineToneEdit.setText(tone)
+        memories = list(prof.get("memories") or [])
+        self.inlineMemoriesEdit.setPlainText("\n".join(memories))
         self.personaStatsLabel.setText(stats)
         self.personaStatsLabel.setVisible(bool(stats))
 
-        if (rel and rel != "默认日常（普通朋友/熟人）") or bg or tone:
+        if (rel and rel != "默认日常（普通朋友/熟人）") or bg or tone or memories:
             head = rel or ("日常群聊" if is_archived_group(title) else "自定义设定")
-            snip = bg or tone
+            snip = bg or tone or (f"记忆{len(memories)}条" if memories else "")
             detail = f"{head} · {snip[:18] + '…' if len(snip) > 18 else snip}" if snip else head
             badge = f"{persona.label} · {detail}"
             self.personaBadge.setText(badge)
@@ -1968,6 +2065,8 @@ class Overlay:
             tips.append(f"背景：{bg}")
         if tone:
             tips.append(f"平时口吻：{tone}")
+        if memories:
+            tips.append("长期记忆：" + "；".join(memories[:6]))
         if stats:
             tips.append(f"记录统计：{stats}")
         self.personaBadge.setToolTip("\n".join(tips))
@@ -1995,13 +2094,17 @@ class Overlay:
             return
         pkey = self.profile_key_of(title)
         rel = settings.RELATION_TYPES[max(0, self.inlineRelationBox.currentIndex())]
+        existing_rel = str(settings.profile_of(title, profile_key=pkey).get("relation") or "").strip()
+        if rel == "自定义设定" and existing_rel and existing_rel not in settings.RELATION_TYPES:
+            rel = existing_rel
         bg = self.inlineBackgroundEdit.toPlainText().strip()
         tone = self.inlineToneEdit.text().strip()
+        memories = [line.strip() for line in self.inlineMemoriesEdit.toPlainText().splitlines() if line.strip()]
         persona = personas.PERSONAS[max(0, self.inlinePersonaBox.currentIndex())].id
         try:
             settings.save_profile(
                 title, background=bg, relation=rel, my_tone=tone,
-                persona=persona, profile_key=pkey,
+                memories=memories, persona=persona, profile_key=pkey,
             )
         except ValueError as exc:
             self.set_status(str(exc), "warning")
@@ -2033,6 +2136,149 @@ class Overlay:
             return
         if self.on_auto_persona:
             self.on_auto_persona(self._shown)
+
+    @staticmethod
+    def _parse_context_value(raw_text: str, fallback: int = 10) -> int:
+        import re
+        m = re.search(r"\d+", str(raw_text or ""))
+        if not m:
+            return fallback
+        return max(settings.MIN_CONTEXT, min(settings.MAX_CONTEXT, int(m.group(0))))
+
+    def _sync_inline_context_ui(self):
+        pkey = self.profile_key_of(self._shown) if self._shown else None
+        cur = settings.session_context(pkey) if pkey else settings.context()
+        self.inlineContextBox.blockSignals(True)
+        self.inlineContextBox.setText(f"上下文 {cur} 条")
+        self.inlineContextBox.blockSignals(False)
+
+    def _apply_inline_context(self):
+        pkey = self.profile_key_of(self._shown) if self._shown else None
+        fallback = settings.session_context(pkey) if pkey else settings.context()
+        n = self._parse_context_value(self.inlineContextBox.text(), fallback)
+        self.inlineContextBox.blockSignals(True)
+        self.inlineContextBox.setText(f"上下文 {n} 条")
+        self.inlineContextBox.blockSignals(False)
+        if pkey and is_archived_chat(self._shown):
+            self.qqGroup.set_session_context_count(n)
+        else:
+            settings.save(context_n=n)
+            self.contextBox.setText(str(n))
+        if self.on_context_changed and self._shown:
+            self.on_context_changed(self._shown, n)
+        if not self._busy:
+            self.set_status(f"已将上下文窗口调整为最近 {n} 条消息", "success")
+
+    def _toggle_copilot_card(self):
+        if not self._shown:
+            self.set_status("请先选择或搜索一个会话", "warning")
+            return
+        opening = self.copilotCard.isHidden()
+        if opening:
+            self._render_copilot_view()
+        self.copilotCard.setVisible(opening)
+        if opening:
+            self.copilotInput.setFocus()
+
+    def _set_history_recall(self, enabled):
+        key = self.profile_key_of(self._shown)
+        if key:
+            settings.save_session_reply(key, history_recall=enabled)
+            if enabled:
+                self.qqGroup.index_current_history(self._shown)
+
+    def _render_copilot_view(self):
+        key = self.profile_key_of(self._shown) if self._shown else None
+        self.recallCheck.setVisible(bool(key))
+        self.recallCheck.setChecked(settings.history_recall_enabled(key))
+        title = self._shown
+        entries = self._copilot_logs.get(title, []) if title else []
+        lines = []
+        for role, text in entries:
+            prefix = "【我】" if role == "user" else "【军师】"
+            lines.append(f"{prefix}{text}")
+        self.copilotView.setPlainText("\n\n".join(lines))
+        bar = self.copilotView.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        pending_mem = self._pending_memories.get(title, "") if title else ""
+        if pending_mem:
+            self.memoryBannerLabel.setText(f"可记入长期档案：{pending_mem}")
+            self.memoryBanner.show()
+        else:
+            self.memoryBanner.hide()
+
+    def _clear_copilot_chat(self):
+        if self._busy:
+            self.set_status("请等本轮生成结束后再清空对话", "warning")
+            return
+        if not self._shown:
+            return
+        self._copilot_logs.pop(self._shown, None)
+        self._pending_memories.pop(self._shown, None)
+        self._render_copilot_view()
+        if self.on_copilot_send:
+            self.on_copilot_send(self._shown, None)
+        self.set_status("已清空当前会话的参谋对话上下文", "idle")
+
+    def _send_copilot(self):
+        if not self._shown:
+            self.set_status("请先选择一个会话", "warning")
+            return
+        if self._busy:
+            self.set_status("正在生成中，请稍候…", "warning")
+            return
+        text = self.copilotInput.text().strip()
+        if not text:
+            return
+        self.copilotInput.clear()
+        self._copilot_logs.setdefault(self._shown, []).append(("user", text))
+        self._render_copilot_view()
+        if self.on_copilot_send:
+            self.on_copilot_send(self._shown, text)
+
+    def append_copilot_reply(self, title: str, reply_text: str, memory_candidate: str = ""):
+        if not title:
+            return
+        self._copilot_logs.setdefault(title, []).append(("assistant", reply_text))
+        if memory_candidate:
+            self._pending_memories[title] = memory_candidate
+        if title == self._shown:
+            self.copilotCard.show()
+            self._render_copilot_view()
+
+    def _accept_pending_memory(self):
+        title = self._shown
+        if not title:
+            return
+        fact = self._pending_memories.pop(title, "").strip()
+        if not fact:
+            return
+        pkey = self.profile_key_of(title)
+        settings.append_profile_memory(title, fact, profile_key=pkey)
+        self._refresh_persona_ui()
+        self._render_copilot_view()
+        if self.on_persona_changed:
+            self.on_persona_changed(title)
+        self.set_status(f"已存入「{title}」的长期记忆：{fact}", "success")
+
+    def _save_typed_memory_directly(self):
+        title = self._shown
+        if not title:
+            self.set_status("请先选择一个会话", "warning")
+            return
+        fact = self.copilotInput.text().strip() or self._pending_memories.pop(title, "").strip()
+        if not fact:
+            self.set_status("请先在参谋输入框填写要长期记住的事实", "warning")
+            return
+        self.copilotInput.clear()
+        pkey = self.profile_key_of(title)
+        settings.append_profile_memory(title, fact, profile_key=pkey)
+        self._copilot_logs.setdefault(title, []).append(("assistant", f"已永久记入该会话长期档案：「{fact}」"))
+        self._refresh_persona_ui()
+        self._render_copilot_view()
+        if self.on_persona_changed:
+            self.on_persona_changed(title)
+        self.set_status(f"已记入长期档案：{fact}", "success")
 
     def set_persona_summarizing(self, running: bool):
         self.autoPersonaBtn.setEnabled(not running and bool(self._shown))
@@ -2417,6 +2663,8 @@ class Overlay:
         self._follow_text()
         self._render_targets()
         self._refresh_persona_ui()
+        self._sync_inline_context_ui()
+        self._render_copilot_view()
         cached_res = self.result_of(title) if self.result_of else None
         chat_busy = bool(self.is_busy_of(title)) if self.is_busy_of else False
         self.show_cached(cached_res)
@@ -2529,7 +2777,9 @@ class Overlay:
             intent_body += coaching_suffix
             bind(self.summary, lambda line=action_line: line)
             bind(self.intent, lambda body=intent_body: body)
-            conf = (result.get("strategy_decision") or {}).get("confidence")
+            conf = reading.get("intent_confidence")
+            if conf is None:
+                conf = (result.get("strategy_decision") or {}).get("confidence")
             bind(self.tension, lambda c=conf: f"把握 {c:.0%}" if isinstance(c, (int, float)) else "")
         else:
             bind(self.summary, lambda: T("建议：") + _choice(answers, "best_action"))
@@ -2564,4 +2814,15 @@ class Overlay:
         QTimer.singleShot(ms, fn)
 
     def run(self):
+        self.win.showNormal()
+        if os.name == "nt" and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            try:
+                import ctypes
+                hwnd = int(self.win.winId())
+                ctypes.windll.user32.ShowWindow(hwnd, 5)  # SW_SHOW: override inherited SW_HIDE from background shells
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        self.win.raise_()
+        self.win.activateWindow()
         self.app.exec()

@@ -530,7 +530,7 @@ class Store:
 
     def messages(self, kind=None, peer=None, query='', before=None, limit=60, account=None, after_ts=None, end_ts=None):
         with self._snapshot():
-            limit = min(max(limit, 1), 200)
+            limit = min(max(limit, 1), 1000)
             params = []
             where = []
             if account:

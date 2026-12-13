@@ -58,7 +58,7 @@ def test_scope_matches_profile_key(tmp_path, monkeypatch):
     _write_state(tmp_path, monkeypatch, {
         "scope": {
             "platform": "qq",
-            "account": "3594513696",
+            "account": "10002",
             "kind": "private",
             "peer": "10001",
             "persona": "warm",
@@ -66,10 +66,10 @@ def test_scope_matches_profile_key(tmp_path, monkeypatch):
         },
     })
 
-    assert shared_state.scope_for_profile("qq:3594513696:private:10001")["persona"] == "warm"
-    assert shared_state.scope_for_profile("qq:3594513696:group:10001") == {}
+    assert shared_state.scope_for_profile("qq:10002:private:10001")["persona"] == "warm"
+    assert shared_state.scope_for_profile("qq:10002:group:10001") == {}
     assert shared_state.scope_for_profile("qq:other-account:private:10001") == {}
-    assert shared_state.scope_for_profile("wechat:3594513696:private:10001") == {}
+    assert shared_state.scope_for_profile("wechat:10002:private:10001") == {}
     assert shared_state.scope_for_profile("") == {}
 
 

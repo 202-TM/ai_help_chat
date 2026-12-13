@@ -17,6 +17,8 @@ from app.fill import fill
 from app.i18n import T
 from app.overlay import Overlay
 from app.version import VERSION
+from core.chat_db import shared_chat_db
+from core.copilot import copilot_turn
 from core.engine import analyze
 from core.fast_strategy import summarize_relationship
 
@@ -40,8 +42,9 @@ _LLM_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="llm-worker")
 
 def chat_of(title):
     return chats.setdefault(title, {
-        "history": deque(maxlen=60), "result": None, "rev": 0,
+        "history": deque(maxlen=500), "result": None, "rev": 0,
         "target": None, "senders": [], "busy": False,
+        "copilot_history": [], "extra_notes": [],
     })
 
 
@@ -184,8 +187,15 @@ def initialize_capture():
                    if ov.qqGroup.configured else "请先配置消息来源并选择会话；需要屏幕识别时手动开启采集")
 
 
-def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names, user_goal="", user_draft=""):
+def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names, user_goal="", user_draft="",
+               pkey=None, extra_notes=None):
     try:
+        recalled = []
+        if settings.history_recall_enabled(pkey):
+            try:
+                recalled = shared_chat_db().recall_relevant_history(pkey, msgs, limit=6)
+            except Exception:
+                recalled = []
         out = analyze(
             msgs, cfg["relationship"],
             context=cfg["context"],
@@ -197,15 +207,18 @@ def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names, user
             style=cfg["style"],
             redact_sensitive=cfg["redact_sensitive"],
             thinking=cfg["thinking"],
+            fast_mode=True,
             is_group=is_group,
             known_names=known_names,
             user_goal=user_goal,
             user_draft=user_draft,
+            recalled_history=recalled,
+            extra_notes=extra_notes,
         )
         results.put(("ok", out, title, revision))
         activity.log(
             "模型",
-            f"「{title}」生成完成 · {len(out.get('candidates') or [])} 条候选",
+            f"「{title}」生成完成 · {len(out.get('candidates') or [])} 条候选（上下文上限 {cfg['context']} 条）",
             level="success",
         )
     except Exception as e:
@@ -246,6 +259,42 @@ def start_update_install(info: dict):
     threading.Thread(target=install_update_bg, args=(dict(info),), daemon=True).start()
 
 
+def copilot_bg(msgs, title, revision, user_text, copilot_hist, cur_cands, reply_to, cfg, is_group, known_names, pkey=None):
+    try:
+        recalled = []
+        if settings.history_recall_enabled(pkey):
+            try:
+                recalled = shared_chat_db().recall_relevant_history(pkey, msgs + [("her", user_text)], limit=8)
+            except Exception:
+                recalled = []
+        out = copilot_turn(
+            msgs,
+            cfg["relationship"],
+            user_text,
+            copilot_history=copilot_hist,
+            current_candidates=cur_cands,
+            recalled_history=recalled,
+            provider=cfg["provider"],
+            model=cfg["model"] or None,
+            base_url=cfg["base_url"] or None,
+            api_key=cfg["api_key"],
+            keep=cfg["context"],
+            reply_to=reply_to,
+            style=cfg["style"],
+            thinking=cfg["thinking"],
+            redact_sensitive=cfg["redact_sensitive"],
+            is_group=is_group,
+            known_names=known_names,
+        )
+        results.put(("copilot_ok", (out, user_text), title, revision))
+        activity.log("参谋", f"「{title}」参谋对话已完成并更新建议", level="success")
+    except Exception as e:
+        status = getattr(e, "status", None)
+        reason = f"HTTP {status}" if isinstance(status, int) else type(e).__name__
+        activity.log("参谋", f"「{title}」参谋对话失败 · {reason}", level="error")
+        results.put(("err", f"参谋对话失败: {e}", title, revision))
+
+
 def start_analyze(title, msgs, *, silent=False):
     if not title or not msgs:
         return
@@ -282,7 +331,62 @@ def start_analyze(title, msgs, *, silent=False):
         f"请求模型 · {cfg['provider_name']} / {cfg['model'] or '默认'} · 会话「{title}」",
         level="busy",
     )
-    _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group, known_names, user_goal, user_draft)
+    extra_notes = list(chat.get("extra_notes") or [])
+    _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group, known_names,
+                     user_goal, user_draft, pkey, extra_notes)
+
+
+def on_copilot_send(title, user_text):
+    if not title:
+        return
+    archived = chatapps.is_archived_chat(title)
+    if archived:
+        selection = ov.qqGroup.selection_token()
+        if not selection or selection[0] != title:
+            return
+    chat = chat_of(title)
+    if user_text is None:
+        chat["copilot_history"].clear()
+        chat["extra_notes"].clear()
+        return
+    if chat["busy"] if archived else state["busy"]:
+        ov.set_status("正在处理上一轮请求，请稍候…", "warning")
+        return
+    pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
+    cfg = settings.analysis_snapshot(title, profile_key=pkey)
+    if not cfg["api_key"]:
+        ov.set_status("请先在设置中配置模型密钥", "warning")
+        return
+    if archived:
+        chat["busy"] = True
+    else:
+        state["busy"] = True
+    if conversation_is_current(title):
+        ov.set_busy(True)
+        ov.set_status("参谋正在结合你的补充信息重新推演…", "busy")
+    is_group = chatapps.is_archived_group(title) if archived else bool(chat["senders"])
+    reply_to = target_of(title) if settings.reply_target() else None
+    known_names = list(ov.known_names_of(title)) if hasattr(ov, "known_names_of") else []
+    cur_cands = list((chat.get("result") or {}).get("candidates") or [])
+    _LLM_POOL.submit(
+        copilot_bg,
+        list(chat["history"]),
+        title,
+        chat["rev"],
+        user_text,
+        list(chat["copilot_history"]),
+        cur_cands,
+        reply_to,
+        cfg,
+        is_group,
+        known_names,
+        pkey,
+    )
+
+
+def on_context_changed(title, _count):
+    if title:
+        on_persona_changed(title)
 
 
 def quick_analyze():
@@ -331,7 +435,7 @@ def on_archive_synced(title, rows, incoming=False):
     old_rows = list(chat["history"])
     was_current = conversation_is_current(title)
     if old_rows != rows:
-        chat["history"] = deque(rows, maxlen=60)
+        chat["history"] = deque(rows, maxlen=500)
         chat["senders"] = list(dict.fromkeys(r[2] for r in reversed(rows) if r[0] == "her" and len(r) > 2 and r[2]))
         chat["rev"] += 1
         if chat["result"] is not None:
@@ -700,6 +804,33 @@ def tick():
                 ov.set_status("关系概括失败：" + str(payload), "warning")
         while not results.empty():
             kind, r, title, revision = results.get()
+            if kind == "copilot_ok":
+                out, user_text = r
+                chat = chat_of(title)
+                if chatapps.is_archived_chat(title):
+                    chat["busy"] = False
+                else:
+                    state["busy"] = False
+                if revision != chat["rev"]:
+                    if conversation_is_current(title):
+                        _sync_current_busy_ui()
+                        ov.set_status("会话已更新，已丢弃之前的参谋建议", "warning")
+                    continue
+                chat["copilot_history"].append({"role": "user", "content": user_text})
+                chat["copilot_history"].append({"role": "assistant", "content": out["advisor_reply"]})
+                del chat["copilot_history"][:-16]
+                chat["extra_notes"].append(user_text)
+                del chat["extra_notes"][:-8]
+                visible = conversation_is_current(title)
+                ov.append_copilot_reply(title, out["advisor_reply"], out.get("memory_candidate", ""))
+                if out.get("candidates"):
+                    chat["result"] = out
+                    if visible:
+                        ov.show(out)
+                        ov.set_status("参谋已回应并按补充信息更新候选回复", "success")
+                elif visible:
+                    _sync_current_busy_ui()
+                continue
             if chatapps.is_archived_chat(title):
                 chat = chat_of(title)
                 chat["busy"] = False
@@ -771,6 +902,8 @@ if __name__ == "__main__":
         on_follow_toggled=on_follow_toggled,
         on_auto_persona=auto_summarize_persona,
         on_persona_changed=on_persona_changed,
+        on_copilot_send=on_copilot_send,
+        on_context_changed=on_context_changed,
         result_of=lambda t: chats.get(t, {}).get("result"),
     )
     ov.start_archive_sync()
