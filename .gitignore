@@ -19,6 +19,7 @@ config.json
 **/*.log
 **/*.pid
 **/*.lock
+data/
 services/qq_chat_archive/data/
 services/qq_chat_archive/backups/
 # 根目录下的临时截图（docs/ 里的照常提交）

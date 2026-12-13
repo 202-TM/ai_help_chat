@@ -15,6 +15,8 @@ import os
 import sys
 from pathlib import Path
 
+from core import dpapi
+
 
 STATE_NAME = "assistant.json"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -70,7 +72,13 @@ def load() -> dict:
             value = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             value = {}
-        state = value if isinstance(value, dict) else {}
+        state = dict(value) if isinstance(value, dict) else {}
+        enc = state.pop("key_dpapi", None)
+        if enc and not state.get("key"):
+            try:
+                state["key"] = dpapi.unprotect_secret(str(enc))
+            except Exception:
+                state["key"] = ""
         _CACHE[key] = (fingerprint, state)
         return state
     return {}

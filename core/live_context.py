@@ -16,7 +16,7 @@ def message_identity(row, profile=None):
             if profile and not identity.startswith('shared:') else identity)
 
 
-def merge_messages(batches, limit=45, *, profile=None):
+def merge_messages(batches, limit=500, *, profile=None):
     rows = {}
     for batch in batches:
         for row in batch:

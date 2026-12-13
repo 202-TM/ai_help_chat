@@ -57,3 +57,26 @@ class ChatHistoryQueryTests(unittest.TestCase):
         result = self.query("wechat","messages","--peer","example","--kind","private","--contains","fixture")
         self.assertEqual(result["messages"][0]["text"], "fixture message")
         self.assertFalse(result["scan_may_be_incomplete"])
+
+    def test_qq_resolves_numeric_uin_peer_and_contact_uin_sender(self):
+        (self.root / "config.json").write_text('{"account":"101"}', encoding="utf8")
+        (self.root / "data").mkdir()
+        with closing(sqlite3.connect(self.root / "data/archive.sqlite3")) as db:
+            db.executescript("""
+                CREATE TABLE contacts(uid, uin, remark, nickname);
+                CREATE TABLE conversations(account, kind, peer, peer_uin, title, count, last_ts);
+                CREATE TABLE messages(id, account, kind, peer, peer_uin, ts, sender_name, sender, sender_uin, revoked, text);
+                INSERT INTO contacts VALUES('u_cat', '20003', '', '测试昵称');
+                INSERT INTO contacts VALUES('u_me_old', '101', '', '我旧号');
+                INSERT INTO contacts VALUES('u_me', '101', '', '我新号');
+                INSERT INTO conversations VALUES('101', 'private', 'u_cat', '20003', '', 2, 1704038500);
+                INSERT INTO messages VALUES
+                  (1,'101','private','u_cat','20003',1704038400,'我','u_me','101',0,'请问活动怎么安排'),
+                  (2,'101','private','u_cat','20003',1704038500,'','20003','20003',0,'周六下午三点参加活动');
+            """)
+        chats = self.query("qq", "chats", "--name", "20003")["chats"]
+        self.assertEqual(len(chats), 1)
+        self.assertEqual(chats[0]["peer_uin"], "20003")
+        msgs = self.query("qq", "messages", "--kind", "private", "--peer", "20003")["messages"]
+        self.assertEqual([m["text"] for m in msgs], ["请问活动怎么安排", "周六下午三点参加活动"])
+        self.assertEqual(msgs[1]["sender"], "测试昵称")

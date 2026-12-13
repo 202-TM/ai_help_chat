@@ -9,17 +9,17 @@ NAME = "ai_help_chat"
 hiddenimports = [
     # spawn 出来的采集子进程按名字 import app.worker，再顺着它拉 capture/ocr；
     # 父进程这边 engine 也是运行时才走到，一并钉死，别指望静态分析都能扫出来
-    "app.worker", "app.capture", "app.ocr", "app.fill", "app.overlay", "app.settings",
+    "app.worker", "app.capture", "app.ocr", "app.ocr_windows", "app.fill", "app.overlay", "app.settings",
     "app.version", "app.update", "app.debugwin", "app.qq_group", "app.wechat_moect",
-    "app.ui_theme", "app.onboarding",
+    "app.ui_theme", "app.onboarding", "app.activity", "app.shared_state", "app.provider_state",
     "app.wechat_key_extract",
     "app.session_share", "app.lan_exchange", "app.session_store", "core.session_transfer",
     "app.window_receiver", "app.client_launch", "core.window_feed", "core.live_context",
     "core.fill_target", "app.uia_composer",
     "services.qq_chat_archive.scope",
     "core.engine", "core.draft", "core.fast_strategy", "core.questions",
-    "core.providers", "core.llm", "core.privacy",
-    "core.personas",
+    "core.providers", "core.llm", "core.privacy", "core.errors", "core.judge", "core.dpapi",
+    "core.personas", "core.chat_db", "core.copilot",
 ]
 datas, binaries = [], []
 datas += [("app/assets", "app/assets")]  # 按钮轻触声与下拉箭头

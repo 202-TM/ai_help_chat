@@ -44,8 +44,11 @@ _SKIP_PREFIXES = (
     "wxid_logged_msg_",
 )
 _XML_TAG_RE = re.compile(r"<[^>]+>")
+_XML_DECL_RE = re.compile(r"<\?xml[^?>]*\?>", re.IGNORECASE)
+_XML_BAD_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _WXID_PREFIX_RE = re.compile(r"^[A-Za-z0-9_@.\-]{3,64}$")
 _DECOMPRESS_ERR = "[压缩消息解析失败]"
+_ZSTD_MISSING_ERR = "[压缩消息解析失败: 当前 Python 缺少 zstandard 库，请使用项目 .venv 解释器]"
 
 
 def _pid_exists(pid: int) -> bool:
@@ -223,12 +226,54 @@ def _clean_xml_notice(raw: str) -> str:
 
 
 def _safe_parse_xml(xml_text: str) -> ET.Element | None:
-    if not xml_text or len(xml_text) > 256 * 1024 or "<!ENTITY" in xml_text.upper():
+    if not xml_text or len(xml_text) > _MAX_DECOMPRESSED_BYTES or "<!ENTITY" in xml_text.upper():
         return None
     try:
         return ET.fromstring(xml_text)
     except ET.ParseError:
-        return None
+        cleaned = _XML_BAD_CTRL_RE.sub("", _XML_DECL_RE.sub("", xml_text)).strip()
+        if not cleaned:
+            return None
+        try:
+            return ET.fromstring(cleaned)
+        except ET.ParseError:
+            return None
+
+
+def _extract_record_items(record_xml: str, depth: int = 0) -> list[str]:
+    if not record_xml or depth > 2:
+        return []
+    rec_root = _safe_parse_xml(record_xml.strip())
+    if rec_root is None:
+        return []
+    datalist = rec_root.find("datalist")
+    items = datalist.findall("dataitem") if datalist is not None else rec_root.findall(".//dataitem")
+    lines: list[str] = []
+    total_chars = 0
+    for item in items[:20]:
+        src = " ".join(((item.findtext("sourcename") or "").strip()).split())
+        nested_rec = (item.findtext("recorditem") or "").strip()
+        if nested_rec and depth < 2:
+            sub_lines = _extract_record_items(nested_rec, depth + 1)
+            if sub_lines:
+                joined = " / ".join(sub_lines[:6])
+                entry = f"{src}: [{joined}]" if src else f"[{joined}]"
+                lines.append(entry)
+                total_chars += len(entry)
+                if total_chars >= 900:
+                    break
+                continue
+        desc = " ".join(((item.findtext("datadesc") or item.findtext("datatitle") or "").strip()).split())
+        dtype = (item.findtext("datatype") or "").strip()
+        if not desc:
+            desc = {"2": "[图片]", "3": "[语音]", "4": "[视频]", "8": "[文件]"}.get(dtype, "")
+        if desc:
+            entry = f"{src}: {desc[:140]}" if src else desc[:140]
+            lines.append(entry)
+            total_chars += len(entry)
+            if total_chars >= 900:
+                break
+    return lines
 
 
 def _summarize_refer_content(ref_type: str, ref_content: str) -> str:
@@ -278,6 +323,9 @@ def parse_wechat_content(
         if cand and _WXID_PREFIX_RE.fullmatch(cand):
             sender_wxid, body = cand, rest
 
+    if body.startswith(_DECOMPRESS_ERR[:-1]):
+        return _ret(sender_wxid, body)
+
     if base_type == 1:
         return _ret(sender_wxid, body.strip())
     if base_type == 3:
@@ -324,9 +372,34 @@ def parse_wechat_content(
                     ref_snippet = _summarize_refer_content(ref_type, ref.findtext("content") or "")
                     return _ret(sender_wxid, f"[回复 {resolved_ref}「{ref_snippet}」] {title}".strip())
             if eff_sub == 19:
-                return _ret(sender_wxid, f"[合并转发: {title}]" if title else "[合并转发]")
+                hdr = f"[合并转发: {title}]" if title else "[合并转发]"
+                rec_lines = _extract_record_items((appmsg.findtext("recorditem") or "") if appmsg is not None else "")
+                if not rec_lines and appmsg is not None:
+                    raw_des = (appmsg.findtext("des") or "").strip()
+                    rec_lines = [" ".join(ln.split()) for ln in raw_des.splitlines() if ln.strip()][:10]
+                return _ret(sender_wxid, f"{hdr} {' | '.join(rec_lines)}" if rec_lines else hdr)
             if eff_sub == 6:
                 return _ret(sender_wxid, f"[文件: {title}]" if title else "[文件]")
+            if eff_sub == 51 and appmsg is not None:
+                finder = appmsg.find("finderFeed")
+                if finder is not None:
+                    fnick = " ".join(((finder.findtext("nickname") or "").strip()).split())
+                    fdesc = " ".join(((finder.findtext("desc") or "").strip()).split())
+                    if fnick or fdesc:
+                        label = f"@{fnick}: {fdesc[:120]}" if (fnick and fdesc) else (fdesc[:120] or f"@{fnick}")
+                        return _ret(sender_wxid, f"[视频号: {label}]")
+            des = " ".join(((appmsg.findtext("des") or "") if appmsg is not None else "").split())
+            src_disp = " ".join(((appmsg.findtext("sourcedisplayname") or "") if appmsg is not None else "").split())
+            unsupported_placeholder = "当前版本不支持展示该内容"
+            clean_title = "" if unsupported_placeholder in title else title
+            if clean_title:
+                if eff_sub in (4, 5, 33, 36, 51):
+                    tag = f"分享·{src_disp}" if src_disp else "分享"
+                    tail = f" — {des[:90]}" if (des and des != clean_title and unsupported_placeholder not in des) else ""
+                    return _ret(sender_wxid, f"[{tag}: {clean_title}{tail}]")
+                return _ret(sender_wxid, clean_title)
+            if des and unsupported_placeholder not in des:
+                return _ret(sender_wxid, f"[卡片: {des[:120]}]")
             if title:
                 return _ret(sender_wxid, f"[分享: {title}]" if eff_sub in (4, 5, 33, 36, 51) else title)
         return _ret(sender_wxid, "[卡片消息]")
@@ -476,7 +549,10 @@ class MoectReader:
         if ct_flag == 4 or raw.startswith(_ZSTD_MAGIC):
             try:
                 if self._zstd is None:
-                    import zstandard
+                    try:
+                        import zstandard
+                    except ImportError:
+                        return _ZSTD_MISSING_ERR
                     self._zstd = zstandard.ZstdDecompressor(max_window_size=8 * 1024 * 1024)
                 with self._zstd.stream_reader(io.BytesIO(raw)) as reader:
                     out = reader.read(_MAX_DECOMPRESSED_BYTES + 1)

@@ -25,6 +25,9 @@ _ROOT = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
 _CONFIG = os.path.join(_ROOT, "config.json")
 _DEFAULT_RELATIONSHIP = "friends"
 _DEFAULT_CONTEXT = 10
+MIN_CONTEXT = 3
+MAX_CONTEXT = 500
+CONTEXT_PRESETS = (10, 20, 40, 60, 100, 150, 250, 500)
 _DEFAULT_RANGE_DAYS = 30
 _DEFAULT_DRAFT = "deepseek"
 _LOCK = threading.RLock()
@@ -115,12 +118,12 @@ def relationship() -> str:
     return str(_read("relationship") or _DEFAULT_RELATIONSHIP)
 
 def context() -> int:
-    """参考上下文条数：起草和判断各看最近多少条消息。3~30，缺失/脏数据一律退默认值。"""
+    """参考上下文条数：起草和判断各看最近多少条消息。3~500，缺失/脏数据一律退默认值。"""
     try:
         n = int(_read("context", _DEFAULT_CONTEXT))
     except (TypeError, ValueError):
         return _DEFAULT_CONTEXT
-    return max(3, min(30, n))
+    return max(MIN_CONTEXT, min(MAX_CONTEXT, n))
 
 def style() -> str:
     """用户自己描述的说话风格（可选，自由文本），只喂给起草模型。默认空 = 只照着最近的消息模仿。"""
@@ -197,20 +200,52 @@ def save_startup_session(value: dict) -> None:
 
 def session_context(profile_key: str | None) -> int:
     row = (_read("session_reply", {}) or {}).get(profile_key or "", {})
-    return max(3, min(30, int(row.get("context", context()))))
+    try:
+        val = int(row.get("context", context()))
+    except (TypeError, ValueError):
+        val = context()
+    return max(MIN_CONTEXT, min(MAX_CONTEXT, val))
+
+
+def history_recall_enabled(profile_key: str | None) -> bool:
+    if not profile_key:
+        return False
+    row = (_read("session_reply", {}) or {}).get(profile_key, {})
+    return isinstance(row, dict) and row.get("history_recall") is True
 
 
 @_locked
-def save_session_reply(profile_key: str, mode: str, context_n: int | None = None) -> None:
-    if not profile_key or mode not in ("inherit", "manual", "auto"):
+def save_session_reply(profile_key: str, mode: str | None = None, context_n: int | None = None,
+                       *, history_recall: bool | None = None) -> None:
+    if not profile_key:
+        raise ValueError("请选择会话")
+    if mode is not None and mode not in ("inherit", "manual", "auto"):
         raise ValueError("请选择会话和生成方式")
     with _file_lock():
         data = _read_config_strict()
         row = data.setdefault("session_reply", {}).setdefault(profile_key, {})
-        row["mode"] = mode
+        if mode is not None:
+            row["mode"] = mode
+        elif "mode" not in row:
+            row["mode"] = "inherit"
+        if history_recall is not None:
+            row["history_recall"] = bool(history_recall)
         if context_n is not None:
-            row["context"] = max(3, min(30, int(context_n)))
+            row["context"] = max(MIN_CONTEXT, min(MAX_CONTEXT, int(context_n)))
         _write_config(data)
+
+
+def _normalize_memories(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        s = " ".join(str(item or "").split()).strip()[:200]
+        if s and s not in out:
+            out.append(s)
+        if len(out) >= 25:
+            break
+    return out
 
 
 def _legacy_scope(title: str) -> str:
@@ -250,6 +285,7 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
                 "background": "" if known_rel else shared_rel,
                 "my_tone": "",
                 "stats_note": "",
+                "memories": [],
                 "persona": personas.normalize(shared.get("persona") or default_persona()),
                 "rev": 0,
                 "_shared": True,
@@ -258,6 +294,7 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
     if row.get("_deleted"):
         return {
             "relation": "", "background": "", "my_tone": "", "stats_note": "",
+            "memories": [],
             "persona": default_persona(), "rev": rev,
         }
     return {
@@ -265,6 +302,7 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
         "background": str(row.get("background") or ""),
         "my_tone": str(row.get("my_tone") or ""),
         "stats_note": str(row.get("stats_note") or ""),
+        "memories": _normalize_memories(row.get("memories")),
         "persona": personas.normalize(row.get("persona") or default_persona()),
         "rev": rev,
     }
@@ -277,18 +315,20 @@ def profile_rev(title: str, *, profile_key: str | None = None) -> int:
 @_locked
 def save_profile(
     title: str,
-    background: str = "",
+    background: str | None = "",
     *,
     relation: str | None = None,
     my_tone: str | None = None,
     stats_note: str | None = None,
+    memories: list[str] | None = None,
     persona: str | None = None,
     profile_key: str | None = None,
     expected_rev: int | None = None,
 ) -> bool:
     pkey = (profile_key or "").strip()
-    if (not title and not pkey) or len(str(title or "")) > 200 or len(background) > 350:
-        raise ValueError("请确认会话名；设定说明最多 350 字")
+    bg_check = "" if background is None else str(background)
+    if (not title and not pkey) or len(str(title or "")) > 200 or len(bg_check) > 800:
+        raise ValueError("请确认会话名；设定说明最多 800 字")
     with _file_lock():
         data = _read_config_strict()
         app_profiles = data.get("app_profiles", {})
@@ -316,11 +356,14 @@ def save_profile(
             return False
         was_deleted = bool(prev.get("_deleted")) if isinstance(prev, dict) else False
         kept_persona = personas.normalize(prev.get("persona")) if not was_deleted else personas.DEFAULT_PERSONA
+        kept_bg = "" if was_deleted else str(prev.get("background") or "")
+        kept_memories = [] if was_deleted else _normalize_memories(prev.get("memories"))
         entry = {
             "relation": ("" if was_deleted else prev.get("relation", "")) if relation is None else str(relation).strip()[:400],
-            "background": str(background).strip()[:350],
+            "background": kept_bg if background is None else str(background).strip()[:800],
             "my_tone": ("" if was_deleted else prev.get("my_tone", "")) if my_tone is None else str(my_tone).strip()[:200],
             "stats_note": ("" if was_deleted else prev.get("stats_note", "")) if stats_note is None else str(stats_note).strip()[:150],
+            "memories": kept_memories if memories is None else _normalize_memories(memories),
             "persona": kept_persona if persona is None else personas.normalize(persona),
             "rev": cur_rev + 1,
         }
@@ -341,6 +384,21 @@ def save_profile(
         data["app_profiles"] = app_profiles
         _write_config(data)
         return True
+
+
+@_locked
+def append_profile_memory(title: str, fact: str, *, profile_key: str | None = None) -> list[str]:
+    """Append a user-confirmed or conversationally added durable fact into this contact's memories."""
+    cleaned = " ".join(str(fact or "").split()).strip()[:200]
+    if not cleaned:
+        raise ValueError("记忆内容不能为空")
+    current = profile_of(title, profile_key=profile_key)
+    existing = list(current.get("memories") or [])
+    if cleaned not in existing:
+        existing.append(cleaned)
+    existing = existing[-25:]
+    save_profile(title, background=None, memories=existing, profile_key=profile_key)
+    return existing
 
 
 @_locked
@@ -385,11 +443,14 @@ def profile_context(title: str, *, profile_key: str | None = None, redact_title:
     rel = row["relation"].strip()
     bg = row["background"].strip()
     tone = row["my_tone"].strip()
+    memories = row.get("memories") or []
+    mem_text = ("长期补充记忆：" + "；".join(memories)) if memories else ""
     persona_note = personas.context(row.get("persona"))
     hide_name = redact_sensitive() if redact_title is None else bool(redact_title)
 
     def with_persona(text: str) -> str:
-        return f"{text}；{persona_note}" if persona_note else text
+        merged = f"{text}；{mem_text}" if mem_text else text
+        return f"{merged}；{persona_note}" if persona_note else merged
 
     if chatapps.is_archived_group(title):
         if title == chatapps.ARCHIVED_GROUP_CHAT:
@@ -643,7 +704,7 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
         if llm_key_text and draft in CUSTOM:
             saved_base = draft_base_url_text if draft_base_url_text is not None else _read("draft_base_url")
             key_base = _base_scope(saved_base)
-        n = context() if context_n is None else max(3, min(30, int(context_n)))
+        n = context() if context_n is None else max(MIN_CONTEXT, min(MAX_CONTEXT, int(context_n)))
         keep = lambda new, name: str(_read(name) or "") if new is None else str(new).strip()
         flag = lambda new, now: now() if new is None else bool(new)
         existing_profiles = _read("app_profiles", {})

@@ -26,7 +26,8 @@ from app.chatapps import (
 )
 from app import activity, settings, ui_theme as ui
 from core.live_context import context_windows, merge_messages, has_new_incoming
-from qfluentwidgets import CheckBox, ComboBox
+from core.chat_db import shared_chat_db
+from qfluentwidgets import CheckBox, ComboBox, EditableComboBox
 from app.wechat_moect import MoectReader
 from app.window_receiver import WindowReceiver
 from app.session_store import SessionStore
@@ -43,6 +44,13 @@ def _history_name(value) -> str:
     text = re.sub(r'[\(（\[【]\s*\d+\s*条?(?:新消息)?\s*[\)）\]】]', '', text)
     text = re.sub(r'\s*\d+\s*条新消息\s*$', '', text)
     return re.sub(r'\s+', '', text).casefold()
+
+
+def _parse_context_text(value: str, fallback: int = 10) -> int:
+    m = re.search(r"\d+", str(value or ""))
+    if not m:
+        return fallback
+    return max(settings.MIN_CONTEXT, min(settings.MAX_CONTEXT, int(m.group(0))))
 
 
 def _is_valid_secret(value: str) -> bool:
@@ -350,6 +358,7 @@ class QQGroupPane(QWidget):
         self._qq_local_signal.convs_ready.connect(self._on_qq_local_conversations)
         self._qq_local_signal.msgs_ready.connect(self._on_qq_local_messages)
 
+        self._moect_root = moect_root
         self.moect = MoectReader(moect_root)
         self._moect_polling = False
         self._moect_bootstrapped = False
@@ -406,11 +415,13 @@ class QQGroupPane(QWidget):
         self.replyMode.setAccessibleName("当前会话的回复生成方式")
         self.replyMode.currentIndexChanged.connect(self._save_reply_mode)
         layout.addWidget(self.replyMode)
-        self.contextCount = ComboBox()
-        self.contextCount.addItems([f"每次参考最近 {value} 条消息" for value in range(3, 31)])
-        self.contextCount.setCurrentIndex(settings.context() - 3)
+        self.contextCount = EditableComboBox()
+        self.contextCount.addItems([f"每次参考最近 {value} 条消息" for value in settings.CONTEXT_PRESETS])
+        self.contextCount.setText(f"每次参考最近 {settings.context()} 条消息")
         self.contextCount.setAccessibleName("当前会话的上下文消息条数")
+        self.contextCount.setToolTip("可选快捷档位，也可直接输入 3～500 之间的任意条数后回车")
         self.contextCount.currentIndexChanged.connect(lambda _: self._save_reply_mode(self.replyMode.currentIndex()))
+        self.contextCount.returnPressed.connect(lambda: self._save_reply_mode(self.replyMode.currentIndex()))
         layout.addWidget(self.contextCount)
         self.listenStatus = QLabel("先选择会话；历史日期只控制初始上下文，新消息会继续加入同一会话。")
         self.listenStatus.setWordWrap(True)
@@ -743,7 +754,8 @@ class QQGroupPane(QWidget):
         self.replyMode.setCurrentIndex(("inherit", "manual", "auto").index(mode) if mode in ("inherit", "manual", "auto") else 0)
         self.replyMode.blockSignals(False)
         self.contextCount.blockSignals(True)
-        self.contextCount.setCurrentIndex(settings.session_context(self.profile_key_for(title)) - 3)
+        cur_ctx = settings.session_context(self.profile_key_for(title))
+        self.contextCount.setText(f"每次参考最近 {cur_ctx} 条消息")
         self.contextCount.blockSignals(False)
         meta = self._meta_by_title[title]
         activity.log("选择", f"已选择「{meta['display_name']}」，等待设置日期后拉取")
@@ -950,25 +962,61 @@ class QQGroupPane(QWidget):
         self.replyMode.setCurrentIndex(1)
         self.replyMode.blockSignals(False)
         self.contextCount.blockSignals(True)
-        self.contextCount.setCurrentIndex(source['context'] - 3)
+        self.contextCount.setText(f"每次参考最近 {source['context']} 条消息")
         self.contextCount.blockSignals(False)
         self._range_bounds, self._scope_ready = bounds, True
         self._context_from = source['context_from'] or None
-        self._window_rows = self._session_store.messages(expected_key, history=bounds, live_from=self._context_from, limit=60)
-        self._cached_msgs[title] = merge_messages([self._window_rows], profile=expected_key)
+        fetch_lim = max(100, int(source['context']))
+        self._window_rows = self._session_store.messages(expected_key, history=bounds, live_from=self._context_from, limit=fetch_lim)
+        self._cached_msgs[title] = merge_messages([self._window_rows], limit=max(500, fetch_lim), profile=expected_key)
         self.render_messages(self._cached_msgs[title], self._meta_by_title[title])
         self.reply_settings_changed.emit(title)
         self.conversation_synced.emit(title, self.transcript_for(title), False)
         self.status.setText('已导入上下文；监听与自动生成已暂停，请检查后再开启')
+
+    def index_current_history(self, title):
+        key = self.profile_key_for(title)
+        if not settings.history_recall_enabled(key):
+            return
+        meta = dict(self._meta_by_title[title])
+        meta["account"] = key.split(":", 2)[1]
+        try:
+            shared_chat_db().ingest_messages(meta, self._cached_msgs.get(title, []))
+        except (OSError, sqlite3.Error, ValueError):
+            activity.log("历史索引", "本次消息未索引，请检查本地存储。", level="warning")
+
+    def _desired_fetch_limit(self, title: str | None = None) -> int:
+        target = title or self._active_title
+        ctx = settings.session_context(self.profile_key_for(target)) if target else settings.context()
+        return max(60, min(500, ctx))
+
+    def set_session_context_count(self, count: int):
+        n = max(settings.MIN_CONTEXT, min(settings.MAX_CONTEXT, int(count)))
+        self.contextCount.blockSignals(True)
+        self.contextCount.setText(f"每次参考最近 {n} 条消息")
+        self.contextCount.blockSignals(False)
+        key = self.profile_key_for(self._active_title)
+        if key:
+            idx = max(0, self.replyMode.currentIndex())
+            settings.save_session_reply(key, ("inherit", "manual", "auto")[idx], n)
+            if self._scope_ready and n > len(self._cached_msgs.get(self._active_title, [])):
+                self._fetch_conversation_messages(self._active_title)
 
     def _save_reply_mode(self, index):
         key = self.profile_key_for(self._active_title)
         if not key:
             return
         try:
-            settings.save_session_reply(key, ("inherit", "manual", "auto")[index], self.contextCount.currentIndex() + 3)
+            ctx_n = _parse_context_text(self.contextCount.text(), settings.session_context(key))
+            self.contextCount.blockSignals(True)
+            self.contextCount.setText(f"每次参考最近 {ctx_n} 条消息")
+            self.contextCount.blockSignals(False)
+            idx = index if 0 <= index < 3 else 0
+            settings.save_session_reply(key, ("inherit", "manual", "auto")[idx], ctx_n)
             self._update_listen_status()
             self.reply_settings_changed.emit(self._active_title)
+            if self._scope_ready and ctx_n > len(self._cached_msgs.get(self._active_title, [])):
+                self._fetch_conversation_messages(self._active_title)
         except (OSError, ValueError):
             self.status.setText("生成方式未保存，请重试")
 
@@ -1004,12 +1052,14 @@ class QQGroupPane(QWidget):
         except (OSError, sqlite3.Error):
             self._window_status = "收到新文字，但本地保存失败；当前仍可生成，重启后可能无法恢复本次消息。"
             self._update_listen_status()
+        fetch_lim = self._desired_fetch_limit(title)
         old = self._cached_msgs.get(title, [])
-        self._window_rows = merge_messages([self._window_rows, valid], limit=60, profile=self.profile_key_for(title))
-        combined = merge_messages([old, self._window_rows], profile=self.profile_key_for(title))
+        self._window_rows = merge_messages([self._window_rows, valid], limit=fetch_lim, profile=self.profile_key_for(title))
+        combined = merge_messages([old, self._window_rows], limit=fetch_lim, profile=self.profile_key_for(title))
         if combined == old:
             return
         self._cached_msgs[title] = combined
+        self.index_current_history(title)
         self.render_messages(combined, self._meta_by_title[title])
         incoming = has_new_incoming(old, combined, self._listen_from, profile=self.profile_key_for(title))
         self.conversation_synced.emit(title, self.transcript_for(title), incoming)
@@ -1059,7 +1109,7 @@ class QQGroupPane(QWidget):
             self._context_from = self._session_store.live_start(self.profile_key_for(self._active_title), bounds) or self._listen_from
             self._session_store.remember_scope(self.profile_key_for(self._active_title), bounds, self._context_from)
             self._window_rows = self._session_store.messages(self.profile_key_for(self._active_title),
-                history=bounds, live_from=self._context_from, limit=60)
+                history=bounds, live_from=self._context_from, limit=self._desired_fetch_limit(self._active_title))
         except (OSError, sqlite3.Error):
             self._window_rows = []
         self._update_listen_status()
@@ -1107,10 +1157,14 @@ class QQGroupPane(QWidget):
             if revision != self._scope_revision or self._stopping:
                 return
             self._selection_syncing = None
-            self._selection_remote_ready = code == 200 and not payload['clear']
+            self._selection_remote_ready = code in (200, 404) and not payload['clear']
             if self._scope_ready and meta.get("platform") == "qq":
-                if self._selection_remote_ready:
+                if code == 200 and self._selection_remote_ready:
                     self._request_scoped_import(self._active_title, revision)
+                elif code == 404 and self._selection_remote_ready:
+                    self._import_revision = None
+                    self._finish_import_ui()
+                    self._fetch_conversation_messages(self._active_title, sync_live=True)
                 else:
                     # Do not trigger an import against the service's previous scope.
                     # The local read path below is still constrained by this pane's
@@ -1734,9 +1788,11 @@ class QQGroupPane(QWidget):
             return
         self._failed_fetches.pop(title, None)
         old = self._cached_msgs.get(title)
-        normalized = merge_messages([normalized, self._window_rows], profile=self.profile_key_for(title))
+        fetch_lim = self._desired_fetch_limit(title)
+        normalized = merge_messages([normalized, self._window_rows], limit=fetch_lim, profile=self.profile_key_for(title))
         incoming = not self._window_mode and has_new_incoming(old, normalized, self._listen_from, profile=self.profile_key_for(title))
         self._cached_msgs[title] = normalized
+        self.index_current_history(title)
         self._finish_import_ui()
         self._schedule_image_ocr(title, normalized[-12:])
         if title == self._active_title:
@@ -1770,11 +1826,12 @@ class QQGroupPane(QWidget):
                         conditions = " AND (" + " OR ".join("(m.ts>=? AND m.ts<?)" for _ in windows) + ")"
                         for window in windows:
                             arguments.extend(window)
+                    fetch_lim = self._desired_fetch_limit(title)
                     sql = """SELECT m.*,
                              coalesce(nullif(m.sender_name,''), nullif(p.remark,''), p.nickname, m.sender_uin) display_sender
                              FROM messages m LEFT JOIN contacts p ON p.uid=m.sender
-                             WHERE m.account=? AND m.kind=? AND m.peer=?""" + conditions + " ORDER BY m.ts DESC, m.id DESC LIMIT 45"
-                    raw_rows = [dict(r) for r in db.execute(sql, arguments)]
+                             WHERE m.account=? AND m.kind=? AND m.peer=?""" + conditions + " ORDER BY m.ts DESC, m.id DESC LIMIT ?"
+                    raw_rows = [dict(r) for r in db.execute(sql, [*arguments, fetch_lim])]
                     raw_rows = _enrich_qq_rows_readonly(db, raw_rows, acct)
                 finally:
                     with contextlib.suppress(sqlite3.Error):
@@ -1848,15 +1905,16 @@ class QQGroupPane(QWidget):
                 self._fail_fetch(title, "未检测到可用的 QQ 归档数据", incoming)
             return
         self._fetching_titles.add(title)
+        fetch_lim = self._desired_fetch_limit(title)
         kind = meta["kind"]
         peer_enc = QUrl.toPercentEncoding(meta["peer"]).data().decode("ascii")
-        url = f"{self.archive_base}/api/messages?kind={kind}&peer={peer_enc}&account_only=1&limit=45"
+        url = f"{self.archive_base}/api/messages?kind={kind}&peer={peer_enc}&account_only=1&limit={fetch_lim}&client_id={self._selection_client}"
         if dates:
             url += f"&after_ts={dates[0]}&end_ts={dates[1]}"
 
         history_rows = []
         live_url = (f"{self.archive_base}/api/messages?kind={kind}&peer={peer_enc}"
-                    f"&account_only=1&limit=45&live=1&after_ts={self._listen_from}") if self._listen_from is not None and not self._window_mode else None
+                    f"&account_only=1&limit={fetch_lim}&live=1&after_ts={self._listen_from}&client_id={self._selection_client}") if self._listen_from is not None and not self._window_mode else None
 
         def on_history(code, data):
             if not self._request_matches(title, target_id):
@@ -1891,7 +1949,7 @@ class QQGroupPane(QWidget):
             if not isinstance(raw_rows, list):
                 self._fail_fetch(title, "QQ 归档返回数据异常", incoming)
                 return
-            normalized = self._normalize_qq_rows(list(reversed(merge_messages([history_rows, raw_rows]))))
+            normalized = self._normalize_qq_rows(list(reversed(merge_messages([history_rows, raw_rows], limit=fetch_lim))))
             self._apply_fetched_qq_messages(title, normalized, incoming)
             covered = normalized[-1]["id"] if normalized else target_id['last']
             self._finish_fetch_and_drain_dirty(title, covered)
@@ -1910,10 +1968,11 @@ class QQGroupPane(QWidget):
         if not self._request_matches(title, target_id):
             return
         try:
+            fetch_lim = self._desired_fetch_limit(title)
             after, end = target_id['dates'] if isinstance(target_id, dict) else (None, None)
             windows = context_windows((after, end), target_id.get("listen_from"), now=int(time.time()))
-            msgs = merge_messages([self.moect.read_messages(peer, 45, raise_on_error=True, after_ts=a, end_ts=b)
-                                   for a, b in windows])
+            msgs = merge_messages([self.moect.read_messages(peer, fetch_lim, raise_on_error=True, after_ts=a, end_ts=b)
+                                   for a, b in windows], limit=fetch_lim)
         except Exception:
             msgs = None
         if not self._stopping:
@@ -1933,9 +1992,11 @@ class QQGroupPane(QWidget):
             return
         self._failed_fetches.pop(title, None)
         old = self._cached_msgs.get(title)
-        normalized = merge_messages([normalized, self._window_rows], profile=self.profile_key_for(title))
+        fetch_lim = self._desired_fetch_limit(title)
+        normalized = merge_messages([normalized, self._window_rows], limit=fetch_lim, profile=self.profile_key_for(title))
         incoming = has_new_incoming(old, normalized, self._listen_from, profile=self.profile_key_for(title))
         self._cached_msgs[title] = normalized
+        self.index_current_history(title)
         self._finish_import_ui()
         if title == self._active_title:
             self.render_messages(normalized, meta)
@@ -2053,7 +2114,8 @@ class QQGroupPane(QWidget):
         follow = self.messages is None or scroll.maximum() - old_pos <= 24
         self.messages = messages
         blocks = []
-        for message in messages[-40:]:
+        show_cap = max(60, min(200, self._desired_fetch_limit(self._active_title)))
+        for message in messages[-show_cap:]:
             when = datetime.fromtimestamp(message["ts"]).strftime("%H:%M") if message.get("ts") else ""
             who = "我" if message["mine"] else (message["sender"] or "对方")
             color = ui.RED_SOFT if message["mine"] else ui.TEXT

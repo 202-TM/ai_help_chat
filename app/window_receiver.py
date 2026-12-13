@@ -58,7 +58,7 @@ def receive_selected(output, stopped, metadata, catalog):
     from app.capture import Capture, chat_area
     from app.chatapps import QQ
     from app.ocr import Reader
-    from core.window_feed import VisibleMessageTracker, choose_qq_window
+    from core.window_feed import VisibleMessageTracker, choose_qq_window, normalize_title
     from uuid import uuid4
     import ctypes
     from ctypes import wintypes
@@ -78,7 +78,7 @@ def receive_selected(output, stopped, metadata, catalog):
         actual_pid, title = wintypes.DWORD(), ctypes.create_unicode_buffer(512)
         user.GetWindowThreadProcessId(hwnd, ctypes.byref(actual_pid))
         user.GetWindowTextW(hwnd, title, 512)
-        return actual_pid.value == pid and title.value == expected_title and not user.IsIconic(hwnd)
+        return actual_pid.value == pid and normalize_title(title.value) == expected_title and not user.IsIconic(hwnd)
     def status(code, message):
         nonlocal last_status
         if (code, message) != last_status:
@@ -101,7 +101,7 @@ def receive_selected(output, stopped, metadata, catalog):
                 tracker = VisibleMessageTracker()
                 stopped.wait(1)
                 continue
-            signature = (target['hwnd'], target['pid'], target['title'])
+            signature = (target['hwnd'], target['pid'], normalize_title(target['title']))
             if signature != binding:
                 if cap:
                     cap.stop()
@@ -124,7 +124,7 @@ def receive_selected(output, stopped, metadata, catalog):
                 current = choose_qq_window(metadata, catalog, qq_windows())
             except ValueError:
                 continue
-            if (current['hwnd'], current['pid'], current['title']) != binding or current.get('minimized'):
+            if (current['hwnd'], current['pid'], normalize_title(current['title'])) != binding or current.get('minimized'):
                 continue
             area = chat_area(full, layout='qq')
             if area is None:

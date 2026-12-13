@@ -5,8 +5,12 @@ import re
 from difflib import SequenceMatcher
 
 
+_BADGE_SUFFIX_RE = re.compile(r'\s*[（(]\d+[)）]\s*$')
+
+
 def normalize_title(value):
-    return ' '.join(str(value or '').split())
+    collapsed = ' '.join(str(value or '').split())
+    return _BADGE_SUFFIX_RE.sub('', collapsed).strip()
 
 
 def choose_qq_window(metadata, catalog, windows):
