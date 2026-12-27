@@ -109,6 +109,8 @@ def main() -> int:
     parser.add_argument("--screenshot", metavar="PATH", help="将演示界面保存为 PNG 后退出（合成数据，不含微信内容）")
     parser.add_argument("--width", type=int, help="预览窗口宽度（默认按 Overlay 自身尺寸）")
     parser.add_argument("--height", type=int, help="预览窗口高度（默认按 Overlay 自身尺寸）")
+    parser.add_argument("--theme", choices=("reading", "workspace", "studio", "showcase", "light", "dark"),
+                        default="reading", help="预览场景配色（reading 纸上阅读 / workspace 效率工具 / studio 暗色创作 / showcase 创意漫志）")
     args = parser.parse_args()
     target = Path(args.screenshot).expanduser() if args.screenshot else None
 
@@ -195,6 +197,8 @@ def main() -> int:
 
         # 只有当前会话有结果，切到另一个会话就是空态——跟真实情况一致
         ov = Overlay(on_fill=simulate_fill, result_of=lambda t: _RESULT if t == _CHAT else None)
+        from app import ui_theme as _ui
+        _ui.apply_theme(ov.app, args.theme)
         if args.width and args.height:
             ov.win.resize(max(320, args.width), max(360, args.height))
         ov.win.setWindowTitle("ai_help_chat · 界面演示（合成数据）")

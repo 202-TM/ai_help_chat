@@ -1,13 +1,26 @@
 第三方组件通知
 
-本项目使用以下第三方组件，各组件遵循其自身许可证。完整许可文本以对应官方发行包为准。
+本项目自身采用 MIT 许可证，已移除全部 GPL 强传染依赖（不再使用 PySide6-Fluent-Widgets）。
+以下列出项目使用的第三方组件及其各自许可证，完整许可文本以对应官方发行包为准。
 
 | 组件 | 许可证 | 备注 |
 | --- | --- | --- |
-| PySide6-Fluent-Widgets | GPLv3 | 非商用免费；商用需另行取得商业授权（https://qfluentwidgets.com/price） |
-| PySide6 | LGPL-3.0 | Qt for Python 官方绑定 |
+| PySide6 | LGPL-3.0 | Qt for Python 官方绑定（动态链接调用） |
 | RapidOCR (rapidocr-onnxruntime) | Apache-2.0 | 离线中文 OCR |
 | windows-capture | MIT | Windows Graphics Capture 的 Python 绑定 |
 | openai | Apache-2.0 | OpenAI 官方 SDK，OpenAI 兼容接口使用 |
-| anthropic | MIT | Anthropic 官方 SDK |
-项目自身版权与许可信息见 LICENSE。
+| anthropic | Apache-2.0 | Anthropic 官方 SDK |
+| cryptography | Apache-2.0 / BSD-3-Clause | 微信本地数据库解密与局域网 AES-GCM 加密 |
+| zstandard | BSD-3-Clause | 微信 WCDB 消息解压 |
+| uiautomation | Apache-2.0 | Windows UI Automation 控件定位与填入 |
+| Pillow | MIT-CMU | 图像处理与图标生成 |
+| aiohttp | Apache-2.0 / MIT | 本地聊天归档 HTTP/WebSocket 服务 |
+| numpy | BSD-3-Clause | 图像数组处理 |
+| winsdk | MIT | Windows OCR 接口 |
+
+前端模板
+
+Web 归档页与 Android 本地页面中的 tokens-pop-zine.css、folded-frame.js、
+route-transition.css 和 route-transition.js 源自作者自建的 personal-frontend
+前端设计体系，采用 Apache-2.0。许可全文见 LICENSE-APACHE-2.0。
+项目主体采用 MIT 许可，见 LICENSE。

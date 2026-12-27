@@ -2,7 +2,7 @@
 rapidocr-onnxruntime>=1.4,<2  # offline Chinese OCR; 1.2.x rejects det_limit_* ctor args and 1.4.x has no text_detector attr, so pin 1.4; all 1.4.x require Python <3.13 - on 3.13+ pip silently falls back to 1.2.3 (KeyError at startup)
 numpy                         # frames are numpy arrays; chat-area detection is all numpy
 windows-capture               # Windows Graphics Capture, captures GPU-composited windows
-PySide6-Fluent-Widgets        # overlay UI (pulls in PySide6)
+PySide6                       # overlay UI (LGPL-3.0; pure custom Qt widgets, zero GPL deps)
 pillow                        # only for the synthetic images in probe/
 
 # model SDKs: one official client per API type (see core/llm.py)

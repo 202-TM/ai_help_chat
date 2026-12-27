@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """消息区截图 → 谁说了什么。RapidOCR 吃 numpy，不落盘。"""
 import difflib
+import hashlib
 import re
 import time
 
@@ -170,14 +171,21 @@ class Reader:
                 lines[-1][4] = bottom
             else:
                 lines.append([who, nm, text, top, bottom])
-        return [(w, n, t, y) for w, n, t, y, _ in lines]
+        out = [(w, n, t, y) for w, n, t, y, _ in lines]
+        # 从全屏补齐文字之间的图片，排除文字所在的气泡及灰字行。
+        excluded = [box[:4] for box in self.last_boxes if box[4] in ("me", "her", "name", "gray")]
+        visual = _detect_visual_bubbles(chat, pane_bg, exclude_boxes=excluded)
+        if visual:
+            out.extend(visual)
+            out.sort(key=lambda item: item[3])
+        return out
 
     def new_lines(self, lines):
         """去重（滚动不重复）→ 这一帧里真正新出现的 [(who, name, text)]。
         本帧有已知行时只要已知行下方的：往上滚翻出来的旧消息在已知行上方，不算。
         本帧一行已知的都没有（大图把旧文字全顶出去了、切了聊天、滚远了）：全算，宁可多算不能漏。
         ponytail: 同一人连发两句一模一样的会吞一句——对触发分析无害。"""
-        known_y = [y for w, n, t, y in lines if self._seen(w, n, t)]
+        known_y = [y for w, n, t, y in lines if t != VISUAL_TEXT and self._seen(w, n, t)]
         floor = max(known_y) if known_y else -1
         new = [(w, n, t) for w, n, t, y in lines if y > floor and not self._seen(w, n, t)]
         self.seen.extend((w, n, t) for w, n, t, _ in lines if not self._seen(w, n, t))
@@ -185,5 +193,71 @@ class Reader:
         return new
 
     def _seen(self, who, name, text):
-        # 名字不参与判重：名字行滚出画面后同一条消息会从 her(LO) 变成 her，不能算新消息
-        return any(w == who and similar(t, text) for w, _, t in self.seen)
+        if text == VISUAL_TEXT:
+            return any(w == who and t == VISUAL_TEXT and
+                       getattr(t, "fingerprint", None) == getattr(text, "fingerprint", None)
+                       for w, _, t in self.seen)
+        return any(w == who and t != VISUAL_TEXT and similar(t, text) for w, _, t in self.seen)
+
+
+VISUAL_TEXT = "[发了表情/图片]"
+
+
+class _VisualText(str):
+    """保留 str 对外契约；仅本地 Reader 判重使用指纹。"""
+    def __new__(cls, text=VISUAL_TEXT):
+        return super().__new__(cls, text)
+
+
+def _detect_visual_bubbles(chat, pane_bg, *, start_y: int = 0, exclude_boxes=()):
+    """检测纯图片/表情包消息块（无文字时或最新文字下方），按左右位置归为对方(her)或我(me)。"""
+    H, W = chat.shape[:2]
+    if H < 60 or W < 120 or start_y >= H - 24:
+        return []
+    sub = chat[start_y:]
+    non_bg = np.abs(sub.astype(int) - np.asarray(pane_bg, dtype=int)).sum(axis=-1) > 18
+    row_counts = non_bg.sum(axis=1)
+    active = row_counts >= max(16, int(W * 0.04))
+    bands = []
+    i, n = 0, len(active)
+    while i < n:
+        if not active[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and active[j]:
+            j += 1
+        # 合并间隔 <= 10px 的同一表情/头像块
+        if bands and i - bands[-1][1] <= 10:
+            bands[-1] = (bands[-1][0], j)
+        else:
+            bands.append((i, j))
+        i = j
+    results = []
+    for y0, y1 in bands:
+        bh = y1 - y0
+        if bh < 26 or any(box[1] < start_y + y1 and box[3] > start_y + y0
+                          for box in exclude_boxes):
+            continue
+        band_mask = non_bg[y0:y1]
+        xs = np.flatnonzero(band_mask.any(axis=0))
+        if xs.size < 24:
+            continue
+        bw = int(xs[-1] - xs[0])
+        if bw < 26 or (bw < 56 and (xs[-1] < W * 0.16 or xs[0] > W * 0.84)):
+            continue
+        # 计算非底色像素的水平重心，左右明显偏向才算对话气泡/表情包（排除居中时间戳/系统提示）
+        x_weights = band_mask.sum(axis=0)
+        total = float(x_weights.sum())
+        if total < 480:
+            continue
+        cx = float((np.arange(W) * x_weights).sum() / total)
+        patch = sub[y0:y1, xs[0]:xs[-1] + 1]
+        sample = patch[::max(1, bh // 24), ::max(1, bw // 24)]
+        label = _VisualText()
+        label.fingerprint = hashlib.blake2s(sample.tobytes(), digest_size=8).digest()
+        if cx < W * 0.44 and xs[0] < W * 0.28:
+            results.append(("her", None, label, float(start_y + y0)))
+        elif cx > W * 0.56 and xs[-1] > W * 0.72:
+            results.append(("me", None, label, float(start_y + y0)))
+    return results

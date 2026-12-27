@@ -5,19 +5,19 @@ from datetime import datetime
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
-from qfluentwidgets import PlainTextEdit, setCustomStyleSheet
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+
 from app.i18n import T
 from app import ui_theme as ui
 
 # (kind, 画框的色, 色的中文, 这类是什么)：跟设置页那条提示一个口径
-_KINDS = (("me", "#18794e", "绿", "我"), ("her", "#1f6fd0", "蓝", "对方"),
-          ("gray", "#8a8a8a", "灰", "过滤掉的灰字"), ("name", "#e08b18", "橙", "当成发言人名"),
-          ("image", "#d0342c", "红", "当成图片丢掉"), ("tiny", "#d4b106", "黄", "小字丢掉"))
+_KINDS = (("me", "#0F766E", "绿", "我"), ("her", "#2563EB", "蓝", "对方"),
+          ("gray", "#78716C", "灰", "过滤掉的灰字"), ("name", "#D97706", "橙", "当成发言人名"),
+          ("image", "#DC2626", "红", "当成图片丢掉"), ("tiny", "#CA8A04", "黄", "小字丢掉"))
 _COLOR = {k: c for k, c, _, _ in _KINDS}
 _NAME = {k: n for k, _, _, n in _KINDS}
-_AREA = "#1f6fd0"  # 消息区
-_HEAD = "#8b5cf6"  # 头部（会话名那条）
+_AREA = "#2563EB"  # 消息区
+_HEAD = "#7C3AED"  # 头部（会话名那条）
 
 
 class _Canvas(QWidget):
@@ -28,26 +28,26 @@ class _Canvas(QWidget):
         self.img = None
         self.pkt = None
         self.setMinimumSize(320, 240)
+        ui.theme_bus().changed.connect(self.update)
 
     def paintEvent(self, event):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(ui.BG))
+        p.fillRect(self.rect(), QColor(ui.CANVAS_BG))
         if self.img is None:
             p.setPen(QColor(ui.MUTED))
             p.drawText(self.rect(), Qt.AlignCenter,
                        T("等待画面…") + "\n" + T("开着采集，聊天窗口有动静就会有帧"))
             return
-        # 等比铺满 + 居中；s 是「缩小后的帧 → 控件」的倍率，k 是子进程缩了多少
         s = min(self.width() / self.img.width(), self.height() / self.img.height())
         w, h = self.img.width() * s, self.img.height() * s
         ox, oy = (self.width() - w) / 2, (self.height() - h) / 2
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.drawImage(QRectF(ox, oy, w, h), self.img)
         k = self.pkt.get("scale", 1) or 1
-        f = lambda x, y: (ox + x * s / k, oy + y * s / k)  # 原帧坐标 → 控件坐标
+        f = lambda x, y: (ox + x * s / k, oy + y * s / k)
         area = self.pkt.get("area")
         if not area:
-            p.setPen(QColor("#d0342c"))
+            p.setPen(QColor(ui.ERR))
             p.drawText(QRectF(ox, oy, w, 30), Qt.AlignCenter, T("认不出消息区"))
             return
         x0, y0, x1, y1 = area
@@ -65,7 +65,6 @@ class _Canvas(QWidget):
             p.setPen(QPen(color, 2))
             left, top = f(x0 + bx0, y0 + by0)
             p.drawRect(QRectF(left, top, (bx1 - bx0) * s / k, (by1 - by0) * s / k))
-            # 小标签贴在框左上角外侧；宽度按文字实际宽度来，别糊住旁边的框
             label = QRectF(left, top - 12, fm.horizontalAdvance(kind) + 6, 12)
             p.fillRect(label, color)
             p.setPen(QColor("#ffffff"))
@@ -81,29 +80,33 @@ class DebugWindow(QWidget):
         self.setWindowFlags(Qt.Tool)
         self.resize(900, 650)
         self.setObjectName("debugWindow")
-        self.setStyleSheet(f"QWidget#debugWindow {{ background: {ui.BG}; }}")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 8)
-        outer.setSpacing(8)
+        outer.setContentsMargins(12, 12, 12, 10)
+        outer.setSpacing(10)
         row = QHBoxLayout()
-        row.setSpacing(8)
+        row.setSpacing(10)
         self.canvas = _Canvas(self)
         row.addWidget(self.canvas, 1)
-        self.info = PlainTextEdit(self)
+        self.info = QPlainTextEdit(self)
         self.info.setReadOnly(True)
         self.info.setFixedWidth(300)
-        info_qss = (f"PlainTextEdit {{ background: {ui.SURFACE}; color: {ui.TEXT};"
-                    f" border: 1px solid {ui.LINE}; border-radius: 6px; }}")
-        setCustomStyleSheet(self.info, info_qss, info_qss)
         row.addWidget(self.info)
         outer.addLayout(row)
         self.status = QLabel(self)
-        self.status.setStyleSheet(f"color: {ui.MUTED};")
         outer.addWidget(self.status)
+        self._apply_theme_styles()
+        ui.theme_bus().changed.connect(self._apply_theme_styles)
         self.retranslate()
 
+    def _apply_theme_styles(self, *_args):
+        self.setStyleSheet(f"QWidget#debugWindow {{ background: {ui.BG}; }}")
+        self.info.setStyleSheet(
+            f"QPlainTextEdit {{ background: {ui.SURFACE}; color: {ui.TEXT};"
+            f" border: 2px solid {ui.LINE}; border-radius: 0px; padding: 8px; }}"
+        )
+        self.status.setStyleSheet(f"color: {ui.MUTED}; font-size: 12px;")
+
     def show_packet(self, pkt):
-        """子进程送来的一帧：RGB 裸字节 → QImage（copy 一份，原 bytes 之后就回收了）。"""
         self.canvas.img = QImage(pkt["rgb"], pkt["w"], pkt["h"], pkt["w"] * 3,
                                  QImage.Format_RGB888).copy()
         self.canvas.pkt = pkt
@@ -111,7 +114,6 @@ class DebugWindow(QWidget):
         self._show_packet_text(pkt)
 
     def retranslate(self):
-        """按缓存帧刷新文案，保留图像和滚动位置，不重新采集或识别。"""
         self.setWindowTitle(T("识别调试"))
         vertical = self.info.verticalScrollBar().value()
         horizontal = self.info.horizontalScrollBar().value()

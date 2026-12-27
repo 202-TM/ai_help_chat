@@ -76,16 +76,20 @@ function renderReply() {
   const signature = active + ':' + String(scope?.revision ?? '') + JSON.stringify(scope?.candidates || []);
   if (signature === replySignature) return;
   replySignature = signature;
+  if (window.PersonalFrontendFold) $('results').querySelectorAll('[data-pf-fold]').forEach(el => window.PersonalFrontendFold.unmount(el));
   $('results').replaceChildren();
   (scope?.candidates || []).forEach((text, index) => {
     const article = document.createElement('article'), p = document.createElement('p'), button = document.createElement('button');
-    p.textContent = text; button.textContent = '复制这条回复'; button.className = 'secondary';
+    article.dataset.pfFold = 'bubble-right';
+    article.dataset.pfFoldVariant = String(index % 3);
+    p.textContent = text; button.type = 'button'; button.textContent = '复制这条回复'; button.className = index === 0 ? 'primary' : 'secondary';
     button.addEventListener('click', () => {
       try { call('copy', {id: active, index, revision:scope.revision, text}); feedback('已复制，请确认联系人后粘贴并手动发送。'); }
       catch (error) { feedback(error.message); }
     });
     article.append(p, button); $('results').append(article);
   });
+  if (window.PersonalFrontendFold) window.PersonalFrontendFold.mount($('results'));
 }
 let peerSignature = '';
 function refresh() {
@@ -128,46 +132,61 @@ function refresh() {
   } catch (error) { $('connection').textContent = error.message; $('save').disabled = true; }
 }
 let sessionStorageUnavailableOnce = false;
-const mask = $('transition');
-for (let i=0;i<112;i++) mask.append(document.createElement('span'));
 async function showView(view) {
   nextView = view; if (switching) return;
   switching = true;
-  const previousInert=document.body.inert, previousOverflow=document.documentElement.style.overflow;
-  let focusTarget=null;
-  document.body.inert=true;document.documentElement.style.overflow='hidden';
   try {
     while (nextView) {
       const target = nextView; nextView = null;
-      const delay = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 200;
-      mask.classList.add('cover'); if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-      for (const name of ['sessions','settings','guide']) $(name).hidden = name !== target;
-      document.querySelectorAll('[data-view]').forEach(button => { if (button.dataset.view === target) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current'); });
-      window.scrollTo(0,0);focusTarget=$(target).querySelector('h2');focusTarget.tabIndex=-1;
-      mask.classList.remove('cover'); if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      const swap = () => {
+        for (const name of ['sessions','settings','guide']) $(name).hidden = name !== target;
+        document.querySelectorAll('[data-view]').forEach(button => { if (button.dataset.view === target) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current'); });
+        window.scrollTo(0,0);
+        if (window.PersonalFrontendFold) window.PersonalFrontendFold.refresh();
+      };
+      if (window.PersonalFrontendTransition) {
+        await window.PersonalFrontendTransition.play(swap);
+        window.PersonalFrontendTransition.focus($(target).querySelector('h2'));
+      } else {
+        swap();
+        const heading = $(target).querySelector('h2');
+        if (heading) { heading.tabIndex = -1; heading.focus({preventScroll:true}); }
+      }
     }
   } finally {
-    switching=false;mask.classList.remove('cover');document.body.inert=previousInert;
-    document.documentElement.style.overflow=previousOverflow;
-    if(!previousInert)focusTarget?.focus({preventScroll:true});
+    switching = false;
   }
 }
-let lastSound = 0;
+let lastHover = -Infinity;
 function tick(event) {
   const button = event.target.closest('button');
-  if (!button || button.disabled || button.hidden || !button.getClientRects().length || document.hidden || muted) return;
+  if (!button || button.disabled || button.closest('[hidden],[inert],[aria-disabled=true]') || !button.getClientRects().length || document.hidden || muted) return;
+  if (event.type === 'pointerover') {
+    if (event.pointerType !== 'mouse' || button.contains(event.relatedTarget)) return;
+    const now = performance.now(); if (now - lastHover < 90) return; lastHover = now;
+  }
   if (event.type === 'keydown' && !['Enter',' '].includes(event.key)) return;
-  const now = performance.now(); if (now-lastSound<90) return; lastSound=now;
   try {
     audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume().catch(()=>{});
     const t=audio.currentTime, oscillator=audio.createOscillator(), gain=audio.createGain();
     oscillator.type='sine'; oscillator.frequency.setValueAtTime(1100,t); oscillator.frequency.exponentialRampToValueAtTime(500,t+.018);
-    gain.gain.setValueAtTime(.045,t); gain.gain.exponentialRampToValueAtTime(.0001,t+.018);
+    gain.gain.setValueAtTime(.12,t); gain.gain.exponentialRampToValueAtTime(.001,t+.018);
     oscillator.connect(gain).connect(audio.destination); oscillator.start(t); oscillator.stop(t+.023);
   } catch (_) { /* Optional audio never controls the operation. */ }
 }
 ['pointerover','click','keydown'].forEach(name => document.addEventListener(name,tick));
 $('sound').onclick=()=>{try{const nextMuted=!muted;call('uiPrefs',{soundMuted:nextMuted});muted=nextMuted;$('sound').setAttribute('aria-pressed',String(!muted));$('sound').textContent=muted?'静':'♪';}catch(error){feedback(error.message);}};
+const SCENES=[{id:'reading',short:'读',label:'纸上阅读'},{id:'workspace',short:'工',label:'效率工具'},{id:'studio',short:'夜',label:'暗色创作'},{id:'showcase',short:'漫',label:'创意漫志'}];
+const themeBtn = $('theme-toggle');
+if (themeBtn) {
+  themeBtn.onclick = () => {
+    const cur = document.documentElement.dataset.pfScene || 'reading';
+    const next = SCENES[(SCENES.findIndex(s => s.id === cur) + 1) % SCENES.length];
+    document.documentElement.dataset.pfScene = next.id;
+    themeBtn.textContent = next.short;
+    themeBtn.title = `切换场景配色（当前：${next.label}）`;
+  };
+}
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',()=>{
   try {
     if (guideActive) { persistDraft(); call('guideLater'); leaveGuide(button.dataset.view); }
@@ -277,8 +296,9 @@ for(const id of ['from','to','limit','persona','relation','style','listen','auto
 
 document.addEventListener('visibilitychange',()=>{if(document.hidden){try{persistDraft();}catch(_){}audio?.suspend();}else refresh();});
 const polling=setInterval(refresh,1500);
-window.addEventListener('pagehide',()=>{clearInterval(polling);clearTimeout(draftTimer);try{persistDraft();}catch(_){}audio?.close();mask.classList.remove('cover');});
+window.addEventListener('pagehide',()=>{clearInterval(polling);clearTimeout(draftTimer);try{persistDraft();}catch(_){}audio?.close();if(window.PersonalFrontendFold)window.PersonalFrontendFold.destroy();});
 fillScope();refresh();
+if(window.PersonalFrontendFold)window.PersonalFrontendFold.mount();
 
 function updateTransfer(){
   const targets=snapshot?.peers||[];const signature=JSON.stringify(targets.map(p=>[p.id,p.name]));

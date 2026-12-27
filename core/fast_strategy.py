@@ -6,13 +6,13 @@ import json
 import math
 
 try:
-    from .draft import _clean, _her_recent, _sanitize, _suspects
+    from .draft import _clean, _her_recent, _sanitize, _suspects, group_relationship, pursuit_guidance
     from .errors import ModelError, _api_key
     from .llm import chat as llm_chat
     from .privacy import redact_dossier
     from .providers import LLM_ENV, get_draft
 except ImportError:
-    from draft import _clean, _her_recent, _sanitize, _suspects
+    from draft import _clean, _her_recent, _sanitize, _suspects, group_relationship, pursuit_guidance
     from errors import ModelError, _api_key
     from llm import chat as llm_chat
     from privacy import redact_dossier
@@ -96,7 +96,10 @@ def is_romantic_context(relationship: str) -> bool:
         return False
     if "romantic" in low:
         return True
-    return any(tok in rel for tok in ("恋人", "伴侣", "暧昧", "追求对象", "攻略模式", "约会中"))
+    return any(tok in rel for tok in (
+        "恋人", "伴侣", "暧昧", "追求对象", "攻略模式", "约会中",
+        "攻略强度：轻度", "攻略强度：中度", "攻略强度：最高", "攻略模式拉满",
+    ))
 
 
 def fast_analyze(
@@ -142,6 +145,8 @@ def fast_analyze(
     if not key:
         raise ModelError(f"请先配置 {spec.name} API 密钥")
 
+    if is_group:
+        relationship = group_relationship(relationship)
     is_romantic = (not is_group) and is_romantic_context(relationship)
     criteria = GROUP_CRITERIA if is_group else (ROMANTIC_CRITERIA if is_romantic else DAILY_PRIVATE_CRITERIA)
     keep_n = max(int(keep or 10), 1)
@@ -171,8 +176,9 @@ def fast_analyze(
         )
     elif is_romantic:
         scene_rules = (
-            "当前场景是【一对一恋爱/暧昧互动】。\n"
+            "当前场景是【一对一高阶升温/攻略互动】。\n"
             "- 分清可见事实与推测，不读心、不编造共同经历或做不到的承诺；自然真诚，明确拒绝时体面收线。\n"
+            + pursuit_guidance(relationship) + "\n"
         )
     else:
         scene_rules = (

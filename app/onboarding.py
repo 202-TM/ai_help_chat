@@ -8,16 +8,16 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QDate, QTimer, QObject, QRunnable, QSettings, QThreadPool, Qt, Signal, Slot
+from PySide6.QtCore import QDate, QRectF, QTimer, QObject, QRunnable, QSettings, QThreadPool, Qt, Signal, Slot
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QDateEdit, QScrollArea,
     QSizePolicy, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
-from qfluentwidgets import ComboBox, HyperlinkButton, LineEdit, SwitchButton
-
 from app import settings, ui_theme as ui
 from app import activity, i18n
 from app.i18n import LANGUAGES
+from app.ui_theme import ComboBox, HyperlinkButton, LineEdit, SwitchButton
 from core import personas
 from core.providers import DRAFT_PROVIDERS, CUSTOM
 from services.qq_chat_archive.scope import date_bounds
@@ -78,24 +78,12 @@ def save_api_key(text: str, **options) -> tuple[bool, str]:
     return True, "已保存到本机环境变量，下一步可以直接生成回复。"
 
 
-def _label(text: str, size: int = 14, color: str = ui.TEXT, bold: bool = False) -> QLabel:
-    label = QLabel(text)
-    label.setWordWrap(True)
-    label.setTextFormat(Qt.PlainText)
-    label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-    weight = "600" if bold else "400"
-    label.setStyleSheet(f"QLabel {{ color: {color}; font-size: {size}px; font-weight: {weight}; }}")
-    return label
+def _label(text: str, size: int = 14, color: str | None = None, bold: bool = False) -> QLabel:
+    return ui.make_label(text, size=size, color=color or ui.TEXT, bold=bold)
 
 
 def _card(parent: QWidget | None = None) -> QFrame:
-    card = QFrame(parent)
-    card.setObjectName("guideCard")
-    card.setStyleSheet(
-        f"QFrame#guideCard {{ background: {ui.SURFACE}; border: 1px solid {ui.LINE}; "
-        f"border-radius: 10px; }}"
-    )
-    return card
+    return ui.SurfaceCard(parent)
 
 
 class _IntChoice(ComboBox):
@@ -122,7 +110,7 @@ class _SetupIssue(ValueError):
 
 
 class OnboardingDialog(QDialog):
-    """六步操作指引；步骤切换沿用覆盖→交换→揭示的像素网格。"""
+    """六步操作指引；抽象漫画折角卡片 + 16×10 像素网格切屏。"""
 
     def __init__(self, parent=None, *, on_open_settings=None, has_key: bool = False,
                  on_preferences_saved=None, on_wechat_connected=None,
@@ -145,46 +133,49 @@ class OnboardingDialog(QDialog):
         self.setWindowModality(Qt.ApplicationModal)
         self.setModal(False)
         self.setWindowFlags(Qt.Dialog | Qt.WindowStaysOnTopHint)
-        self.setStyleSheet(
-            f"QDialog#onboardingDialog {{ background: {ui.BG}; border: 1px solid {ui.LINE}; "
-            f"border-radius: 14px; }}"
-        )
+        self.setStyleSheet("QDialog#onboardingDialog { background: transparent; }")
         self.setMinimumSize(560, 520)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(22, 18, 22, 18)
+        outer.setContentsMargins(24, 20, 24, 20)
         outer.setSpacing(12)
 
         header = QHBoxLayout()
-        header.setSpacing(10)
-        mark = QLabel("AI")
+        header.setSpacing(12)
+        mark = QLabel("ef")
         mark.setAlignment(Qt.AlignCenter)
         mark.setFixedSize(38, 38)
         mark.setStyleSheet(
-            f"QLabel {{ background: {ui.SURFACE_ACCENT}; color: {ui.RED_SOFT}; "
-            f"border: 1px solid {ui.LINE_ACCENT}; border-radius: 8px; font-weight: 700; }}"
+            f"QLabel {{ background: {ui.ACCENT}; color: {ui.ACCENT_TEXT}; "
+            f"border: 2px solid {ui.LINE}; border-radius: 0px; font-size: 16px; font-weight: 800; }}"
         )
         header.addWidget(mark)
         head_text = QVBoxLayout()
-        head_text.setSpacing(1)
-        head_text.addWidget(_label("操作指引", 20, ui.TEXT, True))
+        head_text.setSpacing(2)
+        head_text.addWidget(_label("首次使用指引", 19, ui.TEXT, True))
         head_text.addWidget(_label("在这里完成配置，保存后直接进入所选会话", 12, ui.MUTED))
         header.addLayout(head_text, 1)
-        self.counter = _label("1 / 6", 12, ui.RED_SOFT, True)
+        self.counter = _label("1 / 6", 12, ui.ACCENT_SOFT, True)
         self.counter.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         header.addWidget(self.counter)
-        close = ui.make_button("icon", "×", self)
-        close.setFixedSize(38, 38)
+        close = ui.ThemeIconButton("close", self, size=34, icon_px=15)
         close.setToolTip("关闭操作指引")
         close.setAccessibleName("关闭操作指引")
         close.clicked.connect(self.close)
         header.addWidget(close)
         outer.addLayout(header)
 
-        rule = QFrame()
-        rule.setFixedHeight(1)
-        rule.setStyleSheet(f"QFrame {{ background: {ui.LINE}; border: none; }}")
-        outer.addWidget(rule)
+        # 六段式硬边进度刻度条
+        self._step_dots: list[QFrame] = []
+        meter_row = QHBoxLayout()
+        meter_row.setSpacing(6)
+        for _ in range(6):
+            seg = QFrame(self)
+            seg.setFixedHeight(6)
+            seg.setStyleSheet(f"QFrame {{ background: {ui.SURFACE}; border: 1.5px solid {ui.LINE}; }}")
+            self._step_dots.append(seg)
+            meter_row.addWidget(seg, 1)
+        outer.addLayout(meter_row)
 
         self.pages = QStackedWidget(self)
         for builder in (self._build_overview, self._build_wechat, self._build_api_key,
@@ -258,8 +249,8 @@ class OnboardingDialog(QDialog):
 
     def _title(self, kicker: str, title: str, intro: str) -> tuple[QWidget, QVBoxLayout]:
         page, layout = self._page()
-        layout.addWidget(_label(kicker, 11, ui.RED_SOFT, True))
-        title_label = _label(title, 24, ui.TEXT, True)
+        layout.addWidget(_label(kicker, 11, ui.ACCENT_SOFT, True))
+        title_label = _label(title, 22, ui.TEXT, True)
         title_label.setFocusPolicy(Qt.StrongFocus)
         layout.addWidget(title_label)
         self._page_titles.append(title_label)
@@ -270,18 +261,18 @@ class OnboardingDialog(QDialog):
         for number, (head, body) in enumerate(rows, 1):
             card = _card()
             box = QHBoxLayout(card)
-            box.setContentsMargins(12, 10, 12, 10)
-            box.setSpacing(10)
+            box.setContentsMargins(14, 11, 14, 11)
+            box.setSpacing(12)
             badge = QLabel(str(number))
             badge.setAlignment(Qt.AlignCenter)
-            badge.setFixedSize(24, 24)
+            badge.setFixedSize(26, 26)
             badge.setStyleSheet(
-                f"QLabel {{ background: {ui.RED_DEEP}; color: {ui.RED_SOFT}; "
-                f"border: 1px solid {ui.LINE_ACCENT}; border-radius: 12px; font-weight: 600; }}"
+                f"QLabel {{ background: {ui.BADGE_BG}; color: {ui.BADGE_TEXT}; "
+                f"border: 2px solid {ui.LINE}; border-radius: 0px; font-weight: 800; font-size: 12px; }}"
             )
             box.addWidget(badge, 0, Qt.AlignTop)
             text = QVBoxLayout()
-            text.setSpacing(2)
+            text.setSpacing(3)
             text.addWidget(_label(head, 13, ui.TEXT, True))
             text.addWidget(_label(body, 12, ui.MUTED))
             box.addLayout(text, 1)
@@ -299,10 +290,10 @@ class OnboardingDialog(QDialog):
             step = QLabel(text)
             step.setAlignment(Qt.AlignCenter)
             step.setWordWrap(True)
-            step.setMinimumHeight(58)
+            step.setMinimumHeight(56)
             step.setStyleSheet(
-                f"QLabel {{ background: {ui.SURFACE_RAISED}; color: {ui.TEXT_SOFT}; "
-                f"border: 1px solid {ui.LINE}; border-radius: 8px; padding: 8px; }}"
+                f"QLabel {{ background: {ui.SURFACE}; color: {ui.TEXT}; "
+                f"border: 2px solid {ui.LINE}; border-radius: 0px; padding: 8px; font-weight: 700; }}"
             )
             flow.addWidget(step, 1)
         layout.addLayout(flow)
@@ -808,6 +799,9 @@ class OnboardingDialog(QDialog):
 
     def _sync_footer(self) -> None:
         self.counter.setText(f"{self._index + 1} / {len(self._page_titles)}")
+        for idx, seg in enumerate(getattr(self, "_step_dots", ())):
+            bg = ui.ACCENT if idx <= self._index else ui.SURFACE
+            seg.setStyleSheet(f"QFrame {{ background: {bg}; border: 1.5px solid {ui.LINE}; }}")
         self.progress.setText("配置中 · 完成后可直接使用；也可稍后继续")
         self.prevButton.setVisible(self._index > 0)
         self.skipButton.setVisible(self._index < len(self._page_titles) - 1)
@@ -916,6 +910,10 @@ class OnboardingDialog(QDialog):
             self._show_issue(exc if isinstance(exc, _SetupIssue) else ValueError(message))
         finally:
             self.nextButton.setEnabled(True)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        ui.paint_manga_canvas(painter, QRectF(self.rect()), draw_border=True)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

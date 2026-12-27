@@ -42,6 +42,18 @@ RELATION_TYPES = (
     "自定义设定",
 )
 ROMANTIC_RELATIONS = frozenset(("暧昧 / 追求对象（攻略模式）", "恋人 / 伴侣"))
+PURSUIT_LEVELS = (
+    "关闭（纯日常）",
+    "轻度（自然拉近）",
+    "中度（积极升温）",
+    "拉满（最高攻略）",
+)
+PURSUIT_HINTS = (
+    "",
+    "攻略强度：轻度（保持当前身份自然拉近距离，适度关心和留轻钩子，不突兀）",
+    "攻略强度：中度（在当前关系基础上积极升温，主动抛接情绪、制造轻松暧昧与共同话题）",
+    "攻略强度：最高（攻略模式拉满！在当前关系基础上高频捕捉情绪与切入点，主动拉近距离、自然暧昧升温、顺势制造互动钩子与约见契机，绝不油腻套路、保持真人口语）",
+)
 
 
 @contextlib.contextmanager
@@ -109,6 +121,20 @@ def _read_config_strict() -> dict:
     if not isinstance(data, dict):
         raise ValueError("配置文件顶层结构不是 JSON 对象")
     return data
+
+
+CAPTURE_PLATFORMS = ("auto", "wechat", "qq")
+CATALOG_FILTERS = ("all", "qq", "wechat")
+
+
+def capture_platform() -> str:
+    value = _read("capture_platform")
+    return value if value in CAPTURE_PLATFORMS else "auto"
+
+
+def catalog_filter() -> str:
+    value = _read("catalog_filter")
+    return value if value in CATALOG_FILTERS else "all"
 
 
 def relationship() -> str:
@@ -251,6 +277,7 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
                 "my_tone": "",
                 "stats_note": "",
                 "persona": personas.normalize(shared.get("persona") or default_persona()),
+                "pursuit_level": 0,
                 "rev": 0,
                 "_shared": True,
             }
@@ -258,14 +285,19 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
     if row.get("_deleted"):
         return {
             "relation": "", "background": "", "my_tone": "", "stats_note": "",
-            "persona": default_persona(), "rev": rev,
+            "persona": default_persona(), "pursuit_level": 0, "rev": rev,
         }
+    try:
+        pursuit_level = max(0, min(len(PURSUIT_LEVELS) - 1, int(row.get("pursuit_level") or 0)))
+    except (TypeError, ValueError):
+        pursuit_level = 0
     return {
         "relation": str(row.get("relation") or ""),
         "background": str(row.get("background") or ""),
         "my_tone": str(row.get("my_tone") or ""),
         "stats_note": str(row.get("stats_note") or ""),
         "persona": personas.normalize(row.get("persona") or default_persona()),
+        "pursuit_level": pursuit_level,
         "rev": rev,
     }
 
@@ -283,6 +315,7 @@ def save_profile(
     my_tone: str | None = None,
     stats_note: str | None = None,
     persona: str | None = None,
+    pursuit_level: int | None = None,
     profile_key: str | None = None,
     expected_rev: int | None = None,
 ) -> bool:
@@ -316,12 +349,18 @@ def save_profile(
             return False
         was_deleted = bool(prev.get("_deleted")) if isinstance(prev, dict) else False
         kept_persona = personas.normalize(prev.get("persona")) if not was_deleted else personas.DEFAULT_PERSONA
+        try:
+            kept_pursuit = max(0, min(len(PURSUIT_LEVELS) - 1, int(prev.get("pursuit_level") or 0))) if not was_deleted else 0
+        except (TypeError, ValueError):
+            kept_pursuit = 0
+        next_pursuit = kept_pursuit if pursuit_level is None else max(0, min(len(PURSUIT_LEVELS) - 1, int(pursuit_level)))
         entry = {
             "relation": ("" if was_deleted else prev.get("relation", "")) if relation is None else str(relation).strip()[:400],
             "background": str(background).strip()[:350],
             "my_tone": ("" if was_deleted else prev.get("my_tone", "")) if my_tone is None else str(my_tone).strip()[:200],
             "stats_note": ("" if was_deleted else prev.get("stats_note", "")) if stats_note is None else str(stats_note).strip()[:150],
             "persona": kept_persona if persona is None else personas.normalize(persona),
+            "pursuit_level": next_pursuit,
             "rev": cur_rev + 1,
         }
         if pkey:
@@ -380,19 +419,26 @@ def clear_profile(title: str, *, profile_key: str | None = None) -> None:
             _write_config(data)
 
 
-def profile_context(title: str, *, profile_key: str | None = None, redact_title: bool | None = None) -> str:
+def profile_context(title: str, *, profile_key: str | None = None, redact_title: bool | None = None,
+                    is_group: bool = False) -> str:
     row = profile_of(title, profile_key=profile_key)
     rel = row["relation"].strip()
     bg = row["background"].strip()
     tone = row["my_tone"].strip()
+    pursuit = max(0, min(len(PURSUIT_HINTS) - 1, int(row.get("pursuit_level") or 0)))
+    pursuit_note = PURSUIT_HINTS[pursuit]
     persona_note = personas.context(row.get("persona"))
     hide_name = redact_sensitive() if redact_title is None else bool(redact_title)
 
     def with_persona(text: str) -> str:
+        if pursuit_note and not is_group and not chatapps.is_archived_group(title):
+            text = f"{text}；{pursuit_note}"
         return f"{text}；{persona_note}" if persona_note else text
 
-    if chatapps.is_archived_group(title):
-        if title == chatapps.ARCHIVED_GROUP_CHAT:
+    if is_group or chatapps.is_archived_group(title):
+        if not chatapps.is_archived_group(title):
+            base = "实时群聊"
+        elif title == chatapps.ARCHIVED_GROUP_CHAT:
             base = "QQ 归档置顶群聊"
         elif hide_name:
             base = "微信群聊" if chatapps.is_wechat_archived(title) else "QQ 群聊"
@@ -414,8 +460,8 @@ def profile_context(title: str, *, profile_key: str | None = None, redact_title:
         return with_persona("；".join(parts) + "（群聊场景，绝不套用恋爱攻略话术）")
 
     if chatapps.is_archived_chat(title):
-        if rel in ROMANTIC_RELATIONS:
-            parts = [f"双方关系：{rel}"]
+        if rel in ROMANTIC_RELATIONS or pursuit > 0:
+            parts = [f"双方关系：{rel or '朋友'}"]
             if bg:
                 parts.append(f"关系背景：{bg}")
             if tone:
@@ -588,13 +634,14 @@ def has_key() -> bool:
     return has_llm_key_for(draft_provider())
 
 
-def analysis_snapshot(title: str | None = None, *, profile_key: str | None = None) -> dict:
+def analysis_snapshot(title: str | None = None, *, profile_key: str | None = None,
+                      is_group: bool = False) -> dict:
     """一次取齐本次分析要用的配置和 key，后台线程不再分多次读。"""
     with _LOCK:
         provider = draft_provider()
         base = draft_base_url()
         redact_on = redact_sensitive()
-        rel_ctx = profile_context(title, profile_key=profile_key, redact_title=redact_on) if title else relationship()
+        rel_ctx = profile_context(title, profile_key=profile_key, redact_title=redact_on, is_group=is_group) if title else relationship()
         return {
             "relationship": rel_ctx,
             "context": session_context(profile_key),
@@ -625,6 +672,7 @@ def _write_config(data: dict) -> None:
 
 @_locked
 def save(relationship_text: str | None = None, context_n: int | None = None, *,
+         capture_platform_text: str | None = None, catalog_filter_text: str | None = None,
          draft_provider_text: str | None = None,
          llm_key_text: str | None = None, draft_model_text: str | None = None,
          draft_base_url_text: str | None = None, reply_target_on: bool | None = None,
@@ -648,6 +696,11 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
         flag = lambda new, now: now() if new is None else bool(new)
         existing_profiles = _read("app_profiles", {})
         data = {
+            **_read_config_strict(),
+            "capture_platform": (capture_platform_text if capture_platform_text in CAPTURE_PLATFORMS
+                                 else capture_platform() if capture_platform_text is None else "auto"),
+            "catalog_filter": (catalog_filter_text if catalog_filter_text in CATALOG_FILTERS
+                               else catalog_filter() if catalog_filter_text is None else "all"),
             "relationship": relationship_text or relationship(),
             "context": n,
             "style": keep(style_text, "style"),

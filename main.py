@@ -6,15 +6,17 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import multiprocessing
+import os
 import queue
 import threading
 import time
 import traceback
 
 from app import activity, chatapps, settings, update, worker
-from app.capture import find_chat_hwnd
-from app.fill import fill
+from app.capture import chat_area, find_active_chat_hwnd, grab_window_frame
+from app.fill import fill, window_identity
 from app.i18n import T
+from app.ocr import Reader, read_title
 from app.overlay import Overlay
 from app.version import VERSION
 from core.engine import analyze
@@ -24,6 +26,7 @@ chats = {}
 state = {
     "area": None, "geometry": None, "busy": False, "rerun": None, "hwnd": None,
     "chat": "", "app": None, "pending_quick_title": None,
+    "worker_hwnd": None, "worker_app": None, "worker_gen": 0,
 }
 results = queue.Queue()
 extras = queue.Queue()
@@ -34,7 +37,13 @@ summarizing_persona = set()
 _AUTO_COOLDOWN_SEC = 15.0
 _last_fg_probe = 0.0
 _last_fg_sig = None
+_last_fg_chat_probe = 0.0
 _last_active_archive_title = ""
+_snapshot_busy = False
+_snapshot_gen = 0
+_snapshot_started_at = 0.0
+q = queue.Queue()
+child = None
 _LLM_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="llm-worker")
 
 
@@ -46,6 +55,8 @@ def chat_of(title):
 
 
 def is_chat_busy(title):
+    if _snapshot_busy and not chatapps.is_archived_chat(title):
+        return True
     if not title:
         return False
     if state.get("pending_quick_title") == title:
@@ -69,7 +80,7 @@ def conversation_is_current(title):
 
 def can_auto_switch():
     current = ov.current_chat()
-    if current and (is_chat_busy(current) or current in summarizing_persona):
+    if _snapshot_busy or (current and (is_chat_busy(current) or current in summarizing_persona)):
         return False
     return True
 
@@ -108,7 +119,8 @@ def fill_reply(text):
             text = f"@{target} " + text
     hwnd = state["hwnd"]
     result = fill(hwnd, state["area"], text, expected_pid=geometry.get("pid"),
-                  expected_title=geometry.get("window_title"), app_key=state.get("app"), expected_chat=shown,
+                  expected_title=geometry.get("window_title"), app_key=state.get("app"),
+                  expected_chat=geometry.get("ocr_title", shown),
                   guard=lambda: capture_on.is_set() and ov.current_chat() == shown and state["chat"] == shown
                   and state["hwnd"] == hwnd and chat_of(shown)["rev"] == revision)
     method = "直接写入" if result.method == "value" else "控件聚焦粘贴"
@@ -118,13 +130,42 @@ def fill_reply(text):
 
 
 def spawn_worker():
+    global q
+    # 被终止的子进程可能还在写入旧管道；每代只消费自己的队列。
+    fresh = multiprocessing.Queue()
     p = multiprocessing.Process(
         target=worker.run,
-        args=(q, state["hwnd"], capture_on, debug_on, state.get("app")),
+        args=(fresh, state["hwnd"], capture_on, debug_on, state["app"]),
         daemon=True,
     )
-    p.start()
+    try:
+        p.start()
+    except Exception:
+        fresh.close()
+        raise
+    q = fresh
+    state.update(worker_hwnd=state["hwnd"], worker_app=state["app"],
+                 worker_gen=state.get("worker_gen", 0) + 1)
     return p
+
+
+def _stop_worker():
+    global child, q
+    old, child = child, None
+    old_q, q = q, queue.Queue()
+    state.update(worker_hwnd=None, worker_app=None, area=None, geometry=None, rerun=None)
+    if old is not None:
+        old.terminate()
+        old.join(timeout=1.0)
+    if hasattr(old_q, "close"):
+        old_q.close()
+
+
+def _cancel_snapshot():
+    global _snapshot_busy, _snapshot_gen
+    _snapshot_gen += 1
+    _snapshot_busy = False
+    _sync_current_busy_ui()
 
 
 def set_debug(on):
@@ -153,28 +194,52 @@ def on_language_changed():
 
 
 def on_view_changed(title):
+    if _snapshot_busy:
+        _cancel_snapshot()
     if state.get("pending_quick_title") and state.get("pending_quick_title") != title:
         state["pending_quick_title"] = None
     if hasattr(ov, "set_persona_summarizing"):
         ov.set_persona_summarizing(title in summarizing_persona)
 
 
+def _wanted(platform):
+    return chatapps.get(platform) if platform in ("wechat", "qq") else None
+
+
+def _overlay_hwnd():
+    win = getattr(ov, "win", None)
+    return int(win.winId()) if win is not None else None
+
+
+def on_capture_platform_changed(plat):
+    if _snapshot_busy:
+        _cancel_snapshot()
+    active = capture_on.is_set()
+    _stop_worker()
+    state.update(hwnd=None, app=None, chat="")
+    if active:
+        _bind_platform(plat)
+
+
+def _bind_platform(plat):
+    try:
+        hwnd, found = find_active_chat_hwnd(state["worker_hwnd"], want=_wanted(plat),
+                                            exclude_hwnd=_overlay_hwnd())
+        _switch_capture_to_window(hwnd, found.key)
+    except (RuntimeError, OSError) as exc:
+        capture_on.clear()
+        activity.log("采集", str(exc), level="warning")
+        ov.set_capture(False, str(exc))
+        ov.set_status(str(exc), "warning")
+
+
 def on_toggle_capture(on):
-    global child
     if not on:
         capture_on.clear()
+        if _snapshot_busy:
+            _cancel_snapshot()
         return
-    if child is None:
-        try:
-            state["hwnd"], found = find_chat_hwnd()
-            state["app"] = found.key
-            state["area"] = state["geometry"] = None
-        except RuntimeError:
-            activity.log("采集", "未找到聊天窗口，屏幕采集未开启", level="warning")
-            ov.set_capture(False, "未找到聊天窗口，打开后再开启采集")
-            return
-        child = spawn_worker()
-    capture_on.set()
+    _bind_platform(settings.capture_platform())
 
 
 def initialize_capture():
@@ -246,7 +311,7 @@ def start_update_install(info: dict):
     threading.Thread(target=install_update_bg, args=(dict(info),), daemon=True).start()
 
 
-def start_analyze(title, msgs, *, silent=False):
+def start_analyze(title, msgs, *, silent=False, coaching=None):
     if not title or not msgs:
         return
     archived = chatapps.is_archived_chat(title)
@@ -257,8 +322,9 @@ def start_analyze(title, msgs, *, silent=False):
     chat = chat_of(title)
     if chat["busy"] if archived else state["busy"]:
         return
+    is_group = chatapps.is_archived_group(title) if archived else bool(chat["senders"])
     pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
-    cfg = settings.analysis_snapshot(title, profile_key=pkey)
+    cfg = settings.analysis_snapshot(title, profile_key=pkey, is_group=is_group)
     if not cfg["api_key"]:
         if not silent and conversation_is_current(title):
             ov.set_status(
@@ -273,35 +339,221 @@ def start_analyze(title, msgs, *, silent=False):
         state["busy"] = True
     if conversation_is_current(title):
         ov.set_busy(True)
-    is_group = chatapps.is_archived_group(title) if archived else bool(chat["senders"])
     reply_to = target_of(title) if settings.reply_target() else None
     known_names = list(ov.known_names_of(title)) if hasattr(ov, "known_names_of") else []
-    user_goal, user_draft = ov.user_coaching_input(title) if hasattr(ov, "user_coaching_input") else ("", "")
+    user_goal, user_draft = coaching if coaching is not None else (
+        ov.user_coaching_input(title) if hasattr(ov, "user_coaching_input") else ("", "")
+    )
     activity.log(
         "模型",
         f"请求模型 · {cfg['provider_name']} / {cfg['model'] or '默认'} · 会话「{title}」",
         level="busy",
     )
-    _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group, known_names, user_goal, user_draft)
+    try:
+        _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group,
+                         known_names, user_goal, user_draft)
+    except Exception:
+        if archived:
+            chat["busy"] = False
+        else:
+            state["busy"] = False
+        _sync_current_busy_ui()
+        ov.set_status("生成任务未能启动，请重试", "error")
+
+
+def merge_snapshot_rows(existing: list, rows: list) -> tuple[list, list]:
+    """按可见消息顺序衔接两帧，群昵称滚出视口不影响判重。"""
+    if not existing:
+        return list(rows), list(rows)
+
+    def keys(items):
+        return [(who, text, getattr(text, "fingerprint", None)) for who, text, *_ in items]
+
+    old, new = keys(existing), keys(rows)
+    if not new or any(old[i:i + len(new)] == new for i in range(len(old) - len(new) + 1)):
+        return list(existing), []
+    overlap = min(len(old), len(new))
+    while overlap and old[-overlap:] != new[:overlap]:
+        overlap -= 1
+    added = list(rows[overlap:])
+    return (list(existing) + added)[-60:], added
+
+
+def _snapshot_and_analyze_bg(req, preferred_hwnd, overlay_hwnd):
+    """后台只读取窗口。UI 线程验证请求代次和当前选择后才可使用。"""
+    def fail(reason):
+        extras.put(("snapshot_err", reason, req["expected_shown"], None, req["gen"], req))
+
+    try:
+        hwnd, found_app = find_active_chat_hwnd(
+            preferred_hwnd, want=_wanted(req["want_platform"]), exclude_hwnd=overlay_hwnd)
+        pid, win_title = window_identity(hwnd)
+        full = grab_window_frame(hwnd)
+        if full is None:
+            fail("暂时拿不到聊天窗口画面，请确认聊天窗口未最小化")
+            return
+        area = chat_area(full, layout=found_app.layout)
+        if area is None:
+            fail("消息区认不出来，请把聊天窗口稍微拉宽一点再试")
+            return
+        x0, y0, x1, y1, bg, y_pane = area
+        rect = (int(x0), int(y0), int(x1), int(y1))
+        name = ""
+        try:
+            name = read_title(full[y_pane:y0, x0:x1], found_app)
+        except Exception:
+            name = ""
+        title = (name or win_title).strip()
+        if not title or title in ("微信", "WeChat", "QQ") or chatapps.is_archived_chat(title):
+            fail("无法确认当前会话，请打开具体聊天窗口后重试")
+            return
+        reader = Reader(found_app)
+        lines = reader.read(full[y0:y1, x0:x1], bg)
+        rows = [(who, text, sender) for who, sender, text, _y in lines if text]
+        if window_identity(hwnd) != (pid, win_title):
+            fail("窗口已经切换，请确认目标后重试")
+            return
+        geometry = dict(
+            frame_size=(full.shape[1], full.shape[0]),
+            chat=title,
+            pid=pid,
+            window_title=win_title,
+        )
+        extras.put(("snapshot_ok", {
+            "hwnd": hwnd,
+            "app": found_app.key,
+            "rect": rect,
+            "geometry": geometry,
+            "rows": rows,
+        }, title, None, req["gen"], req))
+    except RuntimeError as exc:
+        fail(str(exc))
+    except Exception as exc:
+        fail(f"读取聊天画面失败：{type(exc).__name__}")
+
+
+def _switch_capture_to_window(hwnd, app_key):
+    global child
+    if (state["worker_hwnd"] == hwnd and state["worker_app"] == app_key
+            and child is not None and child.is_alive()):
+        capture_on.set()
+        return
+    _stop_worker()
+    state.update(hwnd=hwnd, app=app_key, chat="")
+    child = spawn_worker()
+    capture_on.set()
+
+
+def _record_live_rows(title, rows):
+    chat = chat_of(title)
+    merged, added = merge_snapshot_rows(list(chat["history"]), rows)
+    if not added:
+        return False
+    chat["history"] = deque(merged, maxlen=60)
+    chat["senders"] = list(dict.fromkeys(r[2] for r in reversed(merged)
+                                         if r[0] == "her" and len(r) > 2 and r[2]))
+    chat["rev"] += 1
+    if chat["result"] is not None:
+        chat["result"] = {**chat["result"], "stale": True}
+    if ov.current_chat() == title:
+        ov.invalidate_replies()
+    for who, text, sender in added:
+        ov.log_message(who, text, sender, chat=title)
+    ov.set_targets(title, chat["senders"], target_of(title))
+    return True
+
+
+def _live_title(raw, app_key):
+    register = getattr(ov, "register_live_chat", None)
+    return register(raw, app_key) if register else raw
+
+
+def _accept_snapshot(req, payload, title):
+    cur = ov.current_chat() or ""
+    expected = req["expected_shown"]
+    want = req["want_platform"]
+    if (cur != expected or chatapps.is_archived_chat(cur) or want != settings.capture_platform()
+            or (want != "auto" and payload["app"] != want)):
+        ov.set_status("会话或平台已变化，请重新生成", "warning")
+        return
+    raw = title
+    title = _live_title(raw, payload["app"])
+    coaching = (req["user_goal"], req["user_draft"])
+    # 锁定时 set_chat 只登记候选。再次检查实际可见目标，不能把旧草稿带去新会话。
+    if expected and expected != title and (any(coaching) or
+                                           (not req["follow_enabled"] and ov.auto_follow_enabled())):
+        ov.set_status("聊天窗口与当前会话不一致，请先确认切换目标", "warning")
+        return
+    ov.set_chat(title)
+    if ov.current_chat() != title:
+        ov.set_status("聊天窗口与当前会话不一致，请先确认切换目标", "warning")
+        return
+    if capture_on.is_set() and (state["worker_hwnd"], state["worker_app"]) != (payload["hwnd"], payload["app"]):
+        _switch_capture_to_window(payload["hwnd"], payload["app"])
+    geometry = dict(payload["geometry"], chat=title, ocr_title=raw)
+    state.update(hwnd=payload["hwnd"], app=payload["app"], area=payload["rect"],
+                 geometry=geometry, chat=title)
+    rows = payload["rows"]
+    _record_live_rows(title, rows)
+    request_msgs = list(chat_of(title)["history"])
+    if not rows:
+        if not request_msgs and any(coaching):
+            request_msgs = [("her", "（当前聊天窗暂无文字记录，准备主动开场或推进话题）", None)]
+        else:
+            ov.set_status("未在当前窗口读到消息，请确认会话并重试", "warning")
+            return
+    activity.log("读取", f"已即时读取「{title}」当前画面 {len(rows)} 条消息", level="success")
+    start_analyze(title, request_msgs, silent=False, coaching=coaching)
 
 
 def quick_analyze():
-    title = ov.current_chat() or state["chat"]
-    messages = list(chat_of(title)["history"]) if title else []
-    if not messages:
-        if title and chatapps.is_archived_chat(title) and getattr(ov, "is_chat_loading", lambda _t: False)(title) is True:
-            pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
-            cfg = settings.analysis_snapshot(title, profile_key=pkey)
-            if not cfg["api_key"]:
-                ov.set_status("请先在设置中配置模型密钥", "warning")
+    global _snapshot_busy, _snapshot_gen, _snapshot_started_at
+    title = ov.current_chat() or ""
+    pending_auto.pop(title, None)
+    archived = bool(title and chatapps.is_archived_chat(title))
+    if archived:
+        messages = list(chat_of(title)["history"]) if title else []
+        if not messages:
+            if getattr(ov, "is_chat_loading", lambda _t: False)(title) is True:
+                pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
+                cfg = settings.analysis_snapshot(title, profile_key=pkey)
+                if not cfg["api_key"]:
+                    ov.set_status("请先在设置中配置模型密钥", "warning")
+                    return
+                state["pending_quick_title"] = title
+                ov.set_busy(True)
+                ov.set_status("正在读取该会话历史记录，读完立即生成建议…", "busy")
                 return
-            state["pending_quick_title"] = title
-            ov.set_busy(True)
-            ov.set_status("正在读取该会话历史记录，读完立即生成建议…", "busy")
+            ov.set_status("当前会话暂无可分析的消息记录", "warning")
             return
-        ov.set_status("当前会话暂无可分析的消息记录", "warning")
+        start_analyze(title, messages, silent=False)
         return
-    start_analyze(title, messages, silent=False)
+
+    # 桌面端实时聊天：直接按需抓取当前/新切过来的 QQ 或微信聊天窗已有记录，不等新消息！
+    if _snapshot_busy or state["busy"]:
+        return
+    pkey = ov.profile_key_of(title) if (title and hasattr(ov, "profile_key_of")) else None
+    cfg = settings.analysis_snapshot(title, profile_key=pkey)
+    if not cfg["api_key"]:
+        ov.set_status(
+            lambda name=cfg["provider_name"]: f"{T('起草来源 ')}{name}{T(' 没填密钥，去设置里补上')}",
+            "warning",
+        )
+        return
+    goal, draft = ov.user_coaching_input(title) if hasattr(ov, "user_coaching_input") else ("", "")
+    _snapshot_gen += 1
+    req = dict(gen=_snapshot_gen, want_platform=settings.capture_platform(), expected_shown=title,
+               follow_enabled=ov.auto_follow_enabled(), user_goal=goal, user_draft=draft)
+    _snapshot_started_at = time.monotonic()
+    _snapshot_busy = True
+    state["rerun"] = None
+    ov.set_busy(True)
+    ov.set_status("正在读取当前聊天窗里的已有对话…", "busy")
+    try:
+        _LLM_POOL.submit(_snapshot_and_analyze_bg, req, state["hwnd"], _overlay_hwnd())
+    except Exception:
+        _cancel_snapshot()
+        ov.set_status("无法启动读取任务，请重试", "error")
 
 
 def _consume_pending_quick(title: str, rows: list, ok: bool) -> bool:
@@ -563,13 +815,14 @@ def drain():
             geometry = msg[2] if len(msg) > 2 else None
             if not geometry:
                 state["area"] = state["geometry"] = None
-            elif geometry.get("chat") == state["chat"]:
-                state["area"], state["geometry"] = msg[1], geometry
+            elif _live_title(geometry["chat"], state["worker_app"]) == state["chat"]:
+                state["area"] = msg[1]
+                state["geometry"] = dict(geometry, ocr_title=geometry["chat"], chat=state["chat"])
             continue
         if kind == "chat":
-            state["chat"] = msg[1]
+            state["chat"] = _live_title(msg[1], state["worker_app"])
             state["area"] = state["geometry"] = None
-            ov.set_chat(msg[1])
+            ov.set_chat(state["chat"])
             continue
         if kind == "debug":
             if dbg is not None:
@@ -601,31 +854,20 @@ def drain():
                 _sync_current_busy_ui()
             ov.set_capture(False, msg[1])
             ov.log(msg[1])
-            if child is not None:
-                child.terminate()
-                child.join()
-                child = None
+            capture_on.clear()
+            _stop_worker()
+            return
+        _, raw, new, area = msg
+        title = _live_title(raw, state["worker_app"])
+        if title != state["chat"] or not capture_on.is_set():
             continue
-        _, title, new, area = msg
         state["area"] = area
-        if new:
-            activity.log("识别", f"「{title}」识别到 {len(new)} 条新消息（仅计数）", level="success")
-        chat = chat_of(title)
-        chat["rev"] += 1
-        if chat["result"] is not None:
-            chat["result"] = {**chat["result"], "stale": True}
-        if title == ov.current_chat():
-            ov.invalidate_replies()
-        for who, name, text in new:
-            chat["history"].append((who, text, name))
-            ov.log_message(who, text, name, chat=title)
-            if who == "her" and name:
-                if name in chat["senders"]:
-                    chat["senders"].remove(name)
-                chat["senders"].insert(0, name)
-        ov.set_targets(title, chat["senders"], target_of(title))
-        if showing_archived:
+        if not _record_live_rows(title, [(who, text, name) for who, name, text in new]):
             continue
+        activity.log("识别", f"「{title}」识别到 {len(new)} 条新消息（仅计数）", level="success")
+        if showing_archived or _snapshot_busy or title != ov.current_chat():
+            continue
+        chat = chat_of(title)
         if new[-1][0] == "her":
             msgs = list(chat["history"])
             if not settings.auto_analyze():
@@ -643,10 +885,33 @@ def drain():
                 ov.set_status("你已回复，等待对方的新消息")
 
 
+def _probe_foreground_chat_switch():
+    """实时采集开启时，如果用户把另一个 QQ/微信聊天框点到前台，自动切过去读取已有聊天，不再死盯旧窗口。"""
+    global _last_fg_chat_probe
+    if not capture_on.is_set() or state["busy"] or _snapshot_busy:
+        return
+    now = time.monotonic()
+    if now - _last_fg_chat_probe < 1.2:
+        return
+    _last_fg_chat_probe = now
+    try:
+        want = _wanted(settings.capture_platform())
+        hwnd, app = find_active_chat_hwnd(state["worker_hwnd"], want=want, exclude_hwnd=_overlay_hwnd())
+        if hwnd and hwnd != state["worker_hwnd"] and (want is None or app is want):
+            _switch_capture_to_window(hwnd, app.key)
+            activity.log("采集", "检测到新的活动聊天窗，自动切换采集目标", level="info")
+    except (RuntimeError, OSError):
+        return
+
+
 def tick():
     try:
+        if _snapshot_busy and time.monotonic() - _snapshot_started_at > 12.0:
+            _cancel_snapshot()
+            ov.set_status("读取聊天窗口超时，请确认窗口有响应后重试", "warning")
         drain()
         _probe_foreground_follow()
+        _probe_foreground_chat_switch()
         _process_pending_auto()
         while not update_result.empty():
             kind, payload = update_result.get()
@@ -655,12 +920,14 @@ def tick():
             elif kind == "latest":
                 ov.set_update_status(f"当前已是最新版本 v{payload}", busy=False)
             elif kind == "downloaded":
-                ov.set_update_status("安装包校验通过，正在启动安装向导…", busy=False)
-                ov.set_status("新版安装包 SHA-256 校验通过，已启动安装向导", "success")
                 try:
                     os.startfile(payload)
                 except Exception as e:
                     ov.set_update_status(f"已下载至 {payload}，请手动运行（{e}）", busy=False)
+                    ov.set_status("安装向导启动失败，请手动运行已下载的安装包", "error")
+                else:
+                    ov.set_update_status("安装包校验通过，已启动安装向导", busy=False)
+                    ov.set_status("新版安装包 SHA-256 校验通过，已启动安装向导", "success")
             elif kind == "install_err":
                 ov.set_update_status(f"下载或校验失败：{payload}", busy=False)
                 ov.set_status(f"更新下载失败：{payload}", "error")
@@ -668,6 +935,21 @@ def tick():
                 ov.set_update_status(f"检查更新失败：{payload}", busy=False)
         while not extras.empty():
             kind, payload, title, pkey, start_rev, selection = extras.get()
+            if kind in ("snapshot_ok", "snapshot_err"):
+                if not _snapshot_busy or start_rev != _snapshot_gen or not isinstance(selection, dict):
+                    continue
+                if selection.get("gen") != _snapshot_gen:
+                    continue
+                _cancel_snapshot()
+                if kind == "snapshot_err":
+                    ov.set_status(str(payload), "warning")
+                else:
+                    try:
+                        _accept_snapshot(selection, payload, title)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        _sync_current_busy_ui()
+                        ov.set_status(f"读取会话失败，请重试（{exc}）", "warning")
+                continue
             summarizing_persona.discard(title)
             if selection is not None and selection != ov.qqGroup.selection_token():
                 if title == ov.current_chat():
@@ -725,7 +1007,10 @@ def tick():
             state["busy"] = False
             if state["rerun"]:
                 (t, msgs), state["rerun"] = state["rerun"], None
-                start_analyze(t, msgs, silent=True)
+                if t == ov.current_chat() and t == state["chat"]:
+                    start_analyze(t, msgs, silent=True)
+                else:
+                    _sync_current_busy_ui()
                 continue
             visible = (title == ov.current_chat())
             if revision != chat_of(title)["rev"]:
@@ -751,7 +1036,7 @@ def tick():
 if __name__ == "__main__":
     multiprocessing.freeze_support()
     ctypes.windll.user32.SetProcessDPIAware()
-    q = multiprocessing.Queue()
+    # 首次绑定采集窗口时创建专属进程队列。
     capture_on = multiprocessing.Event()
     debug_on = multiprocessing.Event()
     child = dbg = None
@@ -759,6 +1044,7 @@ if __name__ == "__main__":
         on_fill=fill_reply,
         on_toggle_capture=on_toggle_capture,
         on_target_change=on_target_change,
+        on_capture_platform_changed=on_capture_platform_changed,
         on_toggle_debug=set_debug,
         on_language_changed=on_language_changed,
         on_quick_analyze=quick_analyze,

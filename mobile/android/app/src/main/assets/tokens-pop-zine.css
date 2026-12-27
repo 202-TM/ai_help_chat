@@ -1,0 +1,153 @@
+/* Personal Frontend: default Pop Editorial / Manga Zine visual grammar.
+ * Structure and craft stay consistent (crisp ink borders, flat surfaces, hard offset press feedback);
+ * color palettes MUST be selected by business scenario rather than locked to one theme.
+ */
+
+:root {
+  /* Shared Abstract Manga / Dynamic Zine visual grammar (non-boxy, independent of color palette) */
+  --pf-border-width: 2px;
+  --pf-border-width-strong: 2.5px;
+  --pf-radius-panel: 0px;
+  --pf-radius-control: 0px;
+  --pf-radius-badge: 2px;
+  --pf-skew-ui: -8deg;
+  --pf-cut-a: polygon(0 10px, 14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 18px) 100%, 0 100%);
+  --pf-cut-b: polygon(0 0, calc(100% - 16px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 12px));
+  --pf-shadow-offset-x: 4px;
+  --pf-shadow-offset-y: 4px;
+  --pf-duration-feedback: 130ms;
+  --pf-duration-enter: 300ms;
+  --pf-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --pf-title: 26px;
+  --pf-number: 34px;
+  --pf-body: 14px;
+  --pf-small: 12px;
+  --pf-gap: 16px;
+  --pf-panel-pad: 20px;
+  --pf-page-pad: 28px;
+  --pf-dot: rgb(20 25 35 / 10%);
+
+  /* Default neutral workspace palette (safe neutral baseline; switch palette by business scenario) */
+  color-scheme: light;
+  --pf-ground: #eef1f5;
+  --pf-surface: #ffffff;
+  --pf-raised: #ffffff;
+  --pf-active: #e3eefc;
+  --pf-border: #1b2230;
+  --pf-rule: #d5dce6;
+  --pf-control: #526074;
+  --pf-text: #141923;
+  --pf-muted: #505b6d;
+  --pf-primary: #2563eb;
+  --pf-on-primary: #ffffff;
+  --pf-accent: #0f766e;
+  --pf-accent-soft: #e0f2fe;
+  --pf-positive: #166534;
+  --pf-positive-bg: #dcfce7;
+  --pf-negative: #b91c1c;
+  --pf-negative-bg: #fee2e2;
+  --pf-warning: #92400e;
+  --pf-warning-bg: #fef3c7;
+  --pf-focus: #141923;
+  --pf-track: #d9e1ec;
+  --pf-shadow: var(--pf-shadow-offset-x) var(--pf-shadow-offset-y) 0 var(--pf-border);
+  --pf-shadow-subtle: 2px 2px 0 rgb(20 25 35 / 16%);
+  --pf-mask-seam: rgb(27 34 48 / 28%);
+  --pf-mask-sheen: none;
+}
+
+/* Scenario palette: long-form reading / notes / documentation */
+[data-pf-scene="reading"] {
+  color-scheme: light;
+  --pf-ground: #f3ede2;
+  --pf-surface: #fffdf9;
+  --pf-raised: #ffffff;
+  --pf-active: #e9f0ec;
+  --pf-border: #23201b;
+  --pf-rule: #dfd7c8;
+  --pf-text: #1c1a17;
+  --pf-muted: #5e584e;
+  --pf-primary: #1f5f5b;
+  --pf-on-primary: #ffffff;
+  --pf-accent: #2d4f8f;
+  --pf-accent-soft: #e8eef8;
+  --pf-focus: #1c1a17;
+  --pf-shadow: 2px 2px 0 var(--pf-border);
+}
+
+/* Scenario palette: creative showcase / portfolio / ACG / event / zine */
+[data-pf-scene="showcase"] {
+  color-scheme: light;
+  --pf-ground: #f8e15c;
+  --pf-surface: #fdf3eb;
+  --pf-raised: #ffffff;
+  --pf-active: #e1f3fa;
+  --pf-border: #161514;
+  --pf-rule: #e6d7cb;
+  --pf-text: #161514;
+  --pf-muted: #57524a;
+  --pf-primary: #e64533;
+  --pf-on-primary: #ffffff;
+  --pf-accent: #3ea8cf;
+  --pf-accent-soft: #dff3fa;
+  --pf-focus: #161514;
+  --pf-shadow: 3px 3px 0 var(--pf-border);
+}
+
+/* Scenario palette: canvas / media / audio / dark studio workspace */
+[data-pf-scene="studio"] {
+  color-scheme: dark;
+  --pf-ground: #1c1f24;
+  --pf-surface: #252a31;
+  --pf-raised: #2e343d;
+  --pf-active: #334155;
+  --pf-border: #d8dee9;
+  --pf-rule: #3a414d;
+  --pf-text: #f1f5f9;
+  --pf-muted: #a6b1c2;
+  --pf-primary: #38bdf8;
+  --pf-on-primary: #0f172a;
+  --pf-accent: #a78bfa;
+  --pf-accent-soft: #2e294e;
+  --pf-focus: #f8fafc;
+  --pf-shadow: 2px 2px 0 rgb(0 0 0 / 55%);
+  --pf-mask-seam: rgb(216 222 233 / 26%);
+}
+
+.pf-num { font-variant-numeric: tabular-nums; }
+/* Non-boxy irregular polygon shell (outer ink contour + inner clipped surface) */
+.pf-poly-shell {
+  background: var(--pf-border);
+  padding: var(--pf-border-width);
+  clip-path: var(--pf-cut-a);
+  filter: drop-shadow(var(--pf-shadow-offset-x) var(--pf-shadow-offset-y) 0 var(--pf-border));
+}
+.pf-panel {
+  background: var(--pf-surface);
+  clip-path: var(--pf-cut-a);
+  padding: var(--pf-panel-pad);
+}
+.pf-badge-pop {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%);
+  background: var(--pf-border);
+  color: var(--pf-surface);
+  font-size: var(--pf-small);
+  font-weight: 800;
+  transform: rotate(-2deg);
+}
+.pf-focusable:focus-visible {
+  outline: 2px solid var(--pf-focus);
+  outline-offset: 3px;
+}
+
+@media (max-width: 680px) {
+  :root { --pf-page-pad: 16px; --pf-panel-pad: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-motion { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

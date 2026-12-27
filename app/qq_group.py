@@ -26,7 +26,7 @@ from app.chatapps import (
 )
 from app import activity, settings, ui_theme as ui
 from core.live_context import context_windows, merge_messages, has_new_incoming
-from qfluentwidgets import CheckBox, ComboBox
+from app.ui_theme import CheckBox, ComboBox
 from app.wechat_moect import MoectReader
 from app.window_receiver import WindowReceiver
 from app.session_store import SessionStore
@@ -2056,7 +2056,7 @@ class QQGroupPane(QWidget):
         for message in messages[-40:]:
             when = datetime.fromtimestamp(message["ts"]).strftime("%H:%M") if message.get("ts") else ""
             who = "我" if message["mine"] else (message["sender"] or "对方")
-            color = ui.RED_SOFT if message["mine"] else ui.TEXT
+            color = ui.ACCENT_SOFT if message["mine"] else ui.TEXT
             raw_body = message.get("rich_text") or message.get("text") or ""
             allowed_ids = {
                 int(img["id"])

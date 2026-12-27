@@ -1,30 +1,35 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-pf-scene="reading">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#03050a">
-  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#f3ede2">
+  <meta name="color-scheme" content="light dark">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>AI 军师 · 聊天归档</title>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>AI Help Chat · 聊天归档</title>
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/tokens-pop-zine.css">
+  <link rel="stylesheet" href="/static/route-transition.css">
   <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/route-transition.js" defer></script>
+  <script src="/static/folded-frame.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
-  <div id="mask" class="mask" aria-hidden="true"></div>
-
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">AI</span>
+      <span class="brand-mark" aria-hidden="true">ef</span>
       <div class="brand-text">
-        <h1>聊天归档</h1>
+        <h1>AI Help Chat · efHelpme</h1>
         <p id="connection" class="conn">正在连接归档服务…</p>
       </div>
     </div>
+    <button id="theme-toggle" class="pf-btn icon" type="button" aria-label="切换场景配色" title="切换场景配色">
+      <span id="theme-icon" aria-hidden="true">读</span>
+    </button>
     <button id="guide-open" class="pf-btn icon" type="button" aria-label="打开操作指引" title="操作指引">
       <span aria-hidden="true">?</span>
     </button>
@@ -43,9 +48,9 @@
   <main id="main">
     <section id="view-sessions" class="view" aria-labelledby="sessions-heading">
       <div class="split">
-        <div class="pane list-pane">
+        <div class="pane list-pane" data-pf-fold="panel" data-pf-fold-variant="0">
           <div class="pane-head">
-            <h2 id="sessions-heading">会话</h2>
+            <h2 id="sessions-heading" tabindex="-1" data-pf-fold="ribbon">会话</h2>
             <button id="refresh-sessions" class="pf-btn ghost icon" type="button" aria-label="刷新会话列表">⟳</button>
           </div>
           <div class="platform-filter" role="group" aria-label="会话来源">
@@ -58,11 +63,11 @@
           <div id="sessions" class="session-list"></div>
         </div>
 
-        <div class="pane msg-pane" id="msg-pane">
+        <div class="pane msg-pane" id="msg-pane" data-pf-fold="panel" data-pf-fold-variant="1">
           <div class="pane-head">
             <button id="back" class="pf-btn ghost icon back" type="button" aria-label="返回会话列表">←</button>
             <h2 id="title" tabindex="-1">请选择会话</h2>
-            <span id="msg-count" class="muted"></span>
+            <span id="msg-count" class="muted pf-num"></span>
           </div>
           <p id="notice" class="muted notice">先选会话、设置起止日期，再点会话拉取该范围消息；改日期后再次点击会话即可重新拉取。</p>
           <button id="more" class="pf-btn secondary more" type="button" hidden>加载更早记录</button>
@@ -72,8 +77,8 @@
     </section>
 
     <section id="view-search" class="view" aria-labelledby="search-heading" hidden>
-      <div class="pane">
-        <div class="pane-head"><h2 id="search-heading" tabindex="-1">搜索聊天文字</h2></div>
+      <div class="pane" data-pf-fold="panel" data-pf-fold-variant="2">
+        <div class="pane-head"><h2 id="search-heading" tabindex="-1" data-pf-fold="ribbon">搜索聊天文字</h2></div>
         <form id="search-form" class="search-form">
           <label class="sr-only" for="query">搜索关键词</label>
           <input id="query" class="input" type="search" placeholder="备注 / 昵称 / 关键词" autocomplete="off">
@@ -84,9 +89,9 @@
     </section>
 
     <section id="view-assistant" class="view" aria-labelledby="assistant-heading" hidden>
-      <div class="pane">
+      <div class="pane" data-pf-fold="panel" data-pf-fold-variant="0">
         <div class="pane-head">
-          <h2 id="assistant-heading" tabindex="-1">回复助手</h2>
+          <h2 id="assistant-heading" tabindex="-1" data-pf-fold="ribbon">回复助手</h2>
           <span id="assistant-conn" class="muted small"></span>
         </div>
         <form id="assistant-form" class="assistant-form">
@@ -122,23 +127,23 @@
             <span>关系 / 背景（可选）</span>
             <textarea id="assistant-relation" class="input" rows="2" placeholder="例如：同事，平时说话简洁"></textarea>
           </label>
-          <p id="assistant-status" class="muted small"></p>
+          <p id="assistant-status" class="muted small" role="status"></p>
           <button id="assistant-generate" class="pf-btn primary" type="submit">生成 3 条候选</button>
         </form>
         <div id="assistant-results" class="candidates" role="log" aria-live="polite"></div>
-          <div class="progress-track" id="assistant-progress" aria-hidden="true"><i></i></div>
+        <div class="progress-track" id="assistant-progress" aria-hidden="true" hidden><i></i></div>
       </div>
     </section>
 
     <section id="view-status" class="view" aria-labelledby="status-heading" hidden>
-      <div class="pane">
+      <div class="pane" data-pf-fold="panel" data-pf-fold-variant="1">
         <div class="pane-head">
-          <h2 id="status-heading" tabindex="-1">归档状态</h2>
+          <h2 id="status-heading" tabindex="-1" data-pf-fold="ribbon">归档状态</h2>
           <button id="refresh-status" class="pf-btn ghost icon" type="button" aria-label="刷新状态">⟳</button>
         </div>
         <div id="stats" class="stats"></div>
         <p id="progress" class="progress">正在读取状态…</p>
-        <div class="progress-track" id="import-progress" aria-hidden="true"><i></i></div>
+        <div class="progress-track" id="import-progress" aria-hidden="true" hidden><i></i></div>
         <div class="actions">
           <button id="reconcile" class="pf-btn primary" type="button">补拉最近记录</button>
           <button id="retry" class="pf-btn secondary" type="button">重试缺失图片</button>
@@ -158,7 +163,7 @@
     </div>
 
     <div class="guide-meter" aria-hidden="true">
-            <span id="guide-count">1 / 6</span>
+      <span id="guide-count" class="pf-num">1 / 6</span>
       <span class="guide-track"><i id="guide-fill"></i></span>
     </div>
 
@@ -253,6 +258,5 @@
       <button id="guide-next" class="pf-btn primary" type="button">下一步</button>
     </div>
   </dialog>
-
 </body>
 </html>

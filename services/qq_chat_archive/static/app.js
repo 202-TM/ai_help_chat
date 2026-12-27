@@ -1,8 +1,15 @@
-/* 移动优先的聊天归档界面：像素网格切屏、五类按钮、轻触音效。
+/* 抽象漫画分镜风格归档界面：16×10 像素网格切屏、动态折角气泡、五类按钮、CARD_HOVER 轻触声。
    所有消息文本用 textContent 写入，不拼接 HTML。 */
 const LEGACY_TOKEN_KEY = 'qq_archive_ui_token';
 const SOUND_KEY = 'qq_archive_sound';
+const THEME_KEY = 'qq_archive_scene';
 const GUIDE_KEY = 'qq_archive_onboarding_v1';
+const SCENES = [
+  { id: 'reading', short: '读', label: '纸上阅读', color: '#f3ede2' },
+  { id: 'workspace', short: '工', label: '效率工具', color: '#eef1f5' },
+  { id: 'studio', short: '夜', label: '暗色创作', color: '#1c1f24' },
+  { id: 'showcase', short: '漫', label: '创意漫志', color: '#f8e15c' },
+];
 
 // Exchange URL/legacy token once for an HttpOnly SameSite=Strict session cookie; never persist tokens in localStorage.
 const authReady = (async () => {
@@ -98,16 +105,18 @@ function clearBlobs() {
   while (state.blobs.length) URL.revokeObjectURL(state.blobs.pop());
 }
 
-/* ---------- 轻触音效（等效合成，不依赖外部资源） ---------- */
+/* ---------- CARD_HOVER 轻触音效（1100Hz→500Hz / 0.018s 等效合成） ---------- */
 const Sound = {
   ctx: null,
   muted: localStorage.getItem(SOUND_KEY) === 'off',
-  last: 0,
-  play() {
-    if (this.muted) return;
-    const now = performance.now();
-    if (now - this.last < 90) return;
-    this.last = now;
+  lastHover: -Infinity,
+  play(isHover = false) {
+    if (this.muted || document.hidden) return;
+    if (isHover) {
+      const now = performance.now();
+      if (now - this.lastHover < 90) return;
+      this.lastHover = now;
+    }
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
@@ -116,45 +125,79 @@ const Sound = {
       const t = ctx.currentTime;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(1900, t);
-      osc.frequency.exponentialRampToValueAtTime(900, t + 0.03);
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.07, t + 0.004);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.055);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1100, t);
+      osc.frequency.exponentialRampToValueAtTime(500, t + 0.018);
+      gain.gain.setValueAtTime(0.12, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.018);
       osc.connect(gain).connect(ctx.destination);
       osc.start(t);
-      osc.stop(t + 0.06);
+      osc.stop(t + 0.023);
     } catch (_) { /* 音效只是附加反馈 */ }
   },
   toggle() {
     this.muted = !this.muted;
-    localStorage.setItem(SOUND_KEY, this.muted ? 'off' : 'on');
+    try { localStorage.setItem(SOUND_KEY, this.muted ? 'off' : 'on'); } catch (_) { }
     return this.muted;
   },
 };
 
 function isPlayable(target) {
-  const el = target.closest('button, .pf-btn, .chip, .tab, [role="button"]');
+  const el = target && target.closest ? target.closest('button, .pf-btn, .chip, .tab, [role="button"]') : null;
   if (!el) return null;
-  if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.hidden) return null;
-  if (!el.offsetParent && getComputedStyle(el).position !== 'fixed') return null;
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.closest('[hidden],[inert],[aria-disabled="true"]')) return null;
+  if (!el.getClientRects().length) return null;
   return el;
 }
 
 function bindSound() {
-  const tick = (event) => { if (isPlayable(event.target)) Sound.play(); };
-  document.addEventListener('pointerover', tick, { passive: true });
-  document.addEventListener('click', tick);
+  document.addEventListener('pointerover', (event) => {
+    if (event.pointerType !== 'mouse') return;
+    const el = isPlayable(event.target);
+    if (!el || el.contains(event.relatedTarget)) return;
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+    Sound.play(true);
+  }, { passive: true });
+  document.addEventListener('click', (event) => {
+    const el = isPlayable(event.target);
+    if (el && el.id !== 'mute') Sound.play(false);
+  }, true);
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' || event.key === ' ') tick(event);
+    if (event.key === 'Enter' || event.key === ' ') {
+      const el = isPlayable(event.target);
+      if (el) Sound.play(false);
+    }
   });
   $('#mute').addEventListener('click', () => {
     const muted = Sound.toggle();
     syncMute();
-    if (!muted) Sound.play();
+    if (!muted) Sound.play(false);
   });
   syncMute();
+
+  const applyScene = (sceneId) => {
+    const entry = SCENES.find((s) => s.id === sceneId) || SCENES[0];
+    document.documentElement.dataset.pfScene = entry.id;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', entry.color);
+    const icon = $('#theme-icon');
+    const btn = $('#theme-toggle');
+    if (icon) icon.textContent = entry.short;
+    if (btn) btn.title = `切换场景配色（当前：${entry.label}）`;
+  };
+  let savedScene = 'reading';
+  try { savedScene = localStorage.getItem(THEME_KEY) || 'reading'; } catch (_) { }
+  applyScene(savedScene);
+  const themeBtn = $('#theme-toggle');
+  if (themeBtn) {
+    themeBtn.addEventListener('click', () => {
+      const cur = document.documentElement.dataset.pfScene || 'reading';
+      const idx = SCENES.findIndex((s) => s.id === cur);
+      const next = SCENES[(idx + 1) % SCENES.length].id;
+      applyScene(next);
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) { }
+    });
+  }
 }
 
 function syncMute() {
@@ -185,54 +228,23 @@ function setProgress(barId, progress) {
   track.hidden = true;
 }
 
-/* ---------- 像素网格切屏 ---------- */
+/* ---------- 16×10 像素网格切屏（委托 PersonalFrontendTransition） ---------- */
 const Transition = {
-  busy: false,
-  cells: [],
-  init() {
-    const mask = $('#mask');
-    const frag = document.createDocumentFragment();
-    for (let row = 0; row < 10; row += 1) {
-      for (let col = 0; col < 16; col += 1) {
-        const cell = document.createElement('i');
-        cell.dataset.d = String(((col * 7 + row * 3) % 160) / 160);
-        frag.append(cell);
-      }
-    }
-    mask.append(frag);
-    this.cells = Array.from(mask.children);
-  },
-  reduced() {
-    return matchMedia('(prefers-reduced-motion: reduce)').matches;
+  init() {},
+  focus(target) {
+    if (!target) return;
+    if (window.PersonalFrontendTransition) window.PersonalFrontendTransition.focus(target);
+    else target.focus({ preventScroll: true });
   },
   play(swap) {
-    if (this.busy) return false;
-    if (this.reduced()) {
-      swap();
-      return true;
-    }
-    this.busy = true;
-    const mask = $('#mask');
-    mask.classList.add('on');
-    this.cells.forEach((cell) => {
-      cell.style.transitionDelay = (Number(cell.dataset.d) * 110).toFixed(0) + 'ms';
-      cell.classList.add('on');
-    });
-    setTimeout(() => {
-      try {
+    if (window.PersonalFrontendTransition) {
+      return window.PersonalFrontendTransition.play(() => {
         swap();
-      } finally {
-        this.cells.forEach((cell) => {
-          cell.style.transitionDelay = ((1 - Number(cell.dataset.d)) * 110).toFixed(0) + 'ms';
-          cell.classList.remove('on');
-        });
-        setTimeout(() => {
-          mask.classList.remove('on');
-          this.busy = false;
-        }, 260);
-      }
-    }, 230);
-    return true;
+        if (window.PersonalFrontendFold) window.PersonalFrontendFold.refresh();
+      });
+    }
+    swap();
+    return Promise.resolve(true);
   },
 };
 
@@ -312,33 +324,32 @@ function setView(name) {
   });
 }
 
-function go(name) {
+async function go(name) {
   if (name === state.view && !state.detail) return;
-  Transition.play(() => {
+  const changed = await Transition.play(() => {
     setView(name);
     if (name === 'assistant') loadAssistant();
     window.scrollTo(0, 0);
-    const heading = $('#view-' + name + ' h2');
-    if (heading) heading.focus({ preventScroll: true });
   });
+  if (changed) Transition.focus($('#view-' + name + ' h2'));
 }
 
-function openDetail() {
+async function openDetail() {
   if (!mobile()) return;
-  Transition.play(() => {
+  const changed = await Transition.play(() => {
     document.body.classList.add('detail');
     state.detail = true;
     window.scrollTo(0, 0);
-    $('#title').focus({ preventScroll: true });
   });
+  if (changed) Transition.focus($('#title'));
 }
 
-function closeDetail(focusTarget) {
-  Transition.play(() => {
+async function closeDetail(focusTarget) {
+  const changed = await Transition.play(() => {
     document.body.classList.remove('detail');
     state.detail = false;
-    if (focusTarget) focusTarget.focus({ preventScroll: true });
   });
+  if (changed) Transition.focus(focusTarget);
 }
 
 /* ---------- 会话 ---------- */
@@ -440,8 +451,10 @@ async function selectSession(conversation, name, button) {
 }
 
 /* ---------- 消息 ---------- */
-function renderMessage(message, showPeer) {
+function renderMessage(message, showPeer, index = 0) {
   const item = node('article', undefined, 'msg');
+  item.dataset.pfFold = 'bubble-left';
+  item.dataset.pfFoldVariant = String(index % 3);
   const meta = node('div', undefined, 'meta');
   meta.append(
     node('strong', message.display_sender || message.sender_uin),
@@ -508,6 +521,7 @@ async function loadMessages(reset = false, target = '#messages', filtered = fals
     if (reset) {
       state.cursors[cursorKey] = null;
       if (!filtered) clearBlobs();
+      if (window.PersonalFrontendFold) box.querySelectorAll('[data-pf-fold]').forEach((el) => window.PersonalFrontendFold.unmount(el));
       box.replaceChildren();
     }
     const params = new URLSearchParams({ q: filtered ? $('#query').value : '', limit: 60, account_only: '1' });
@@ -525,14 +539,15 @@ async function loadMessages(reset = false, target = '#messages', filtered = fals
     // 接口按时间倒序返回；界面按时间正序阅读，加载更早记录时插到最前面。
     const ordered = rows.slice().reverse();
     if (reset) {
-      ordered.forEach((message) => box.append(renderMessage(message, !conversation)));
+      ordered.forEach((message, idx) => box.append(renderMessage(message, !conversation, idx)));
     } else if (ordered.length) {
       const before = box.scrollHeight;
       const frag = document.createDocumentFragment();
-      ordered.forEach((message) => frag.append(renderMessage(message, !conversation)));
+      ordered.forEach((message, idx) => frag.append(renderMessage(message, !conversation, idx)));
       box.prepend(frag);
       window.scrollBy(0, box.scrollHeight - before);
     }
+    if (window.PersonalFrontendFold) window.PersonalFrontendFold.mount(box);
     if (rows.length) {
       state.cursors[cursorKey] = rows[rows.length - 1].ts + ':' + rows[rows.length - 1].id;
     }
@@ -705,14 +720,17 @@ async function generateCandidates(event) {
 
 function renderCandidates(values) {
   const list = $('#assistant-results');
+  if (window.PersonalFrontendFold) list.querySelectorAll('[data-pf-fold]').forEach((el) => window.PersonalFrontendFold.unmount(el));
   if (!values.length) {
     list.replaceChildren(node('p', '没有候选', 'empty'));
     return;
   }
   list.replaceChildren(...values.map((text, index) => {
     const card = node('article', undefined, 'candidate');
-    card.append(node('b', `候选 ${index + 1}`), node('p', text));
-    const copy = node('button', '复制', 'pf-btn ghost');
+    card.dataset.pfFold = 'bubble-right';
+    card.dataset.pfFoldVariant = String(index % 3);
+    card.append(node('b', index === 0 ? '★ 推荐候选' : `备选 ${index + 1}`), node('p', text));
+    const copy = node('button', '复制', index === 0 ? 'pf-btn primary' : 'pf-btn secondary');
     copy.type = 'button';
     copy.addEventListener('click', async () => {
       try {
@@ -726,6 +744,7 @@ function renderCandidates(values) {
     card.append(copy);
     return card;
   }));
+  if (window.PersonalFrontendFold) window.PersonalFrontendFold.mount(list);
 }
 
 /* ---------- 事件 ---------- */
@@ -801,6 +820,10 @@ function start() {
   setView('sessions');
   ensureDates();
   showPickHint();
+  if (window.PersonalFrontendFold) window.PersonalFrontendFold.mount();
+  window.addEventListener('pagehide', () => {
+    if (window.PersonalFrontendFold) window.PersonalFrontendFold.destroy();
+  });
   loadStatus();
   loadSessions();
   loadAssistant();

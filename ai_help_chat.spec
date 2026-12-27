@@ -22,11 +22,10 @@ hiddenimports = [
     "core.personas",
 ]
 datas, binaries = [], []
-datas += [("app/assets", "app/assets")]  # 按钮轻触声与下拉箭头
+datas += [("app/assets", "app/assets")]  # 界面资源（轻触音效与图标辅助资源）
 for pkg in (
     "rapidocr_onnxruntime",  # .onnx 模型 + config.yaml 是包数据，不收就是启动即炸
     "onnxruntime",           # capi 下面那堆 DLL
-    "qfluentwidgets",        # qss / 图标资源
     "windows_capture",       # Rust 编译的 .pyd
     # 模型 SDK：core/llm.py 里是**函数内 import**，静态分析扫不到，必须显式收
     "openai",
@@ -45,7 +44,7 @@ excludes = [
     # 确认没人用：rapidocr 只 import 了 cv2 / PIL / yaml / pyclipper / shapely（PIL 千万别排，读图要它）
     "tkinter", "matplotlib", "scipy", "pandas",
 ] + ["PySide6." + m for m in (
-    # 留着 QtCore / QtGui / QtWidgets / QtSvg / QtSvgWidgets / QtXml —— import qfluentwidgets 实测就这六个
+    # 仅保留 QtCore / QtGui / QtWidgets / QtNetwork —— 纯 PySide6 定制组件，零 GPL 依赖
     "QtWebEngineCore", "QtWebEngineWidgets", "QtWebEngineQuick", "QtWebChannel",
     "QtMultimedia", "QtMultimediaWidgets", "QtCharts", "QtDataVisualization",
     "QtQuick", "QtQuick3D", "QtQuickControls2", "QtQuickWidgets", "QtQuickTest", "QtQml",

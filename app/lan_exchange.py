@@ -45,9 +45,12 @@ class Exchange:
                 pass
             def do_POST(self):
                 try:
-                    if self.path != '/exchange' or time.monotonic() > owner.expires:
-                        raise ValueError()
                     size = int(self.headers.get('Content-Length', '0'))
+                    if self.path != '/exchange' or time.monotonic() > owner.expires:
+                        if 0 < size <= 65536:
+                            self.connection.settimeout(1)
+                            self.rfile.read(size)
+                        raise ValueError()
                     if not 0 < size <= 1024*1024:
                         raise ValueError()
                     self.connection.settimeout(5)

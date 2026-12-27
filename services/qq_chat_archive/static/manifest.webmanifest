@@ -1,12 +1,12 @@
 {
-  "name": "AI 军师 · 聊天归档",
-  "short_name": "聊天归档",
+  "name": "AI Help Chat · 聊天归档",
+  "short_name": "efHelpme",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#03050a",
-  "theme_color": "#03050a",
+  "background_color": "#f4f1ea",
+  "theme_color": "#f4f1ea",
   "icons": [
     {
       "src": "/static/icon.svg",

@@ -1,4 +1,6 @@
 {
+  "capture_platform": "auto",
+  "catalog_filter": "all",
   "relationship": "friends",
   "context": 10,
   "style": "",

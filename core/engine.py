@@ -83,12 +83,12 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             (m[:3] if (not isinstance(m, dict) and len(m) >= 3 and m[2]) else (m[:2] if not isinstance(m, dict) else m))
             for m in messages
         ]
+    is_grp = bool(is_group) if is_group is not None else bool(
+        reply_to
+        or "群聊" in str(relationship or "")
+        or any((m.get("name") if isinstance(m, dict) else (m[2] if len(m) > 2 else None)) for m in messages)
+    )
     if fast_mode:
-        is_grp = bool(is_group) if is_group is not None else bool(
-            reply_to
-            or "群" in str(relationship or "")
-            or any((m.get("name") if isinstance(m, dict) else (m[2] if len(m) > 2 else None)) for m in messages)
-        )
         res = fast_analyze(
             messages,
             relationship,
@@ -128,6 +128,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
         guidance=guidance_text(answers) if judged else None,
         api_key=api_key,
     )
+    if is_grp:
+        draft_kwargs["is_group"] = True
     if model_goal or model_draft:
         draft_kwargs["user_goal"] = model_goal
         draft_kwargs["user_draft"] = model_draft

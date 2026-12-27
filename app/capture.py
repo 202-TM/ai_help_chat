@@ -68,6 +68,10 @@ def find_chat_hwnd(want=None):
 
     u32.EnumWindows(cb, 0)
     if not found:
+        if want is chatapps.WECHAT:
+            raise RuntimeError("未检测到微信窗口，请先打开微信或切换为自动/QQ")
+        if want is chatapps.QQ:
+            raise RuntimeError("QQ 会话窗口没开：双击联系人/群打开独立聊天窗口后再试")
         raise RuntimeError("没找到聊天窗口，开着吗？")
     picked = _pick_chat_window(found)
     if picked:
@@ -75,6 +79,163 @@ def find_chat_hwnd(want=None):
     if any(f[3] is chatapps.QQ for f in found):
         raise RuntimeError("QQ 会话窗口没开：双击联系人/群打开独立聊天窗口后再试")
     raise RuntimeError("没找到聊天窗口，开着吗？")
+
+
+def _chat_app_for_hwnd(hwnd):
+    if not hwnd or not u32.IsWindow(hwnd) or not u32.IsWindowVisible(hwnd):
+        return None, ""
+    k32 = ctypes.windll.kernel32
+    pid = ctypes.c_ulong()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return None, ""
+    h = k32.OpenProcess(0x1000, False, pid.value)
+    if not h:
+        return None, ""
+    try:
+        buf, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint(1024)
+        ok = k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
+        exe = os.path.basename(buf.value).lower() if ok else ""
+    finally:
+        k32.CloseHandle(h)
+    app = chatapps.by_exe(exe)
+    if not app:
+        return None, ""
+    tbuf = ctypes.create_unicode_buffer(256)
+    u32.GetWindowTextW(hwnd, tbuf, 256)
+    title = tbuf.value.strip()
+    if title in app.skip_titles and not app.allow_main_fallback:
+        return None, ""
+    return app, title
+
+
+def find_active_chat_hwnd(preferred_hwnd=None, *, want=None, exclude_hwnd=None):
+    """助手获焦后，沿 Z-order 找刚才使用的聊天窗；固定平台对所有候选生效。"""
+    def candidate(hwnd):
+        if not hwnd or hwnd == exclude_hwnd:
+            return None
+        app, _ = _chat_app_for_hwnd(hwnd)
+        if app is not None and (want is None or app is want):
+            return int(hwnd), app
+        return None
+
+    hit = candidate(u32.GetForegroundWindow())
+    if hit:
+        return hit
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        nonlocal hit
+        if not u32.IsIconic(hwnd):
+            hit = candidate(hwnd)
+        return hit is None
+
+    u32.EnumWindows(visit, 0)
+    hit = hit or candidate(preferred_hwnd)
+    if hit:
+        return hit
+    hwnd, app = find_chat_hwnd(want=want)
+    if hwnd == exclude_hwnd or (want is not None and app is not want):
+        raise RuntimeError("未找到所选平台的聊天窗口，请确认窗口已打开")
+    return hwnd, app
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", _BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+
+def grab_window_frame(hwnd):
+    """按需即时抓取单个窗口的当前像素帧（纯内存 RGB numpy 数组，绝不落盘）。
+    适用于静止不动、没有新消息到达的已有聊天窗，不依赖 WGC 画面变化。"""
+    if not hwnd or not u32.IsWindow(hwnd):
+        return None
+    unminimize(hwnd)
+    rect = wintypes.RECT()
+    if not u32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    w, h = int(rect.right - rect.left), int(rect.bottom - rect.top)
+    if w < 120 or h < 120 or w > 8000 or h > 8000:
+        return None
+
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    user32.GetWindowDC.argtypes = [wintypes.HWND]
+    user32.GetWindowDC.restype = wintypes.HDC
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.ReleaseDC.restype = ctypes.c_int
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.DeleteDC.restype = wintypes.BOOL
+    gdi32.CreateDIBSection.argtypes = [
+        wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+        ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+    ]
+    gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+
+    wnd_dc = user32.GetWindowDC(hwnd)
+    if not wnd_dc:
+        return None
+    mem_dc = gdi32.CreateCompatibleDC(wnd_dc)
+    if not mem_dc:
+        user32.ReleaseDC(hwnd, wnd_dc)
+        return None
+    hbmp = None
+    old_obj = None
+    try:
+        bmi = _BITMAPINFO()
+        bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.bmiHeader.biWidth = w
+        bmi.bmiHeader.biHeight = -h  # top-down DIB
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = 0  # BI_RGB
+        bits = ctypes.c_void_p()
+        hbmp = gdi32.CreateDIBSection(mem_dc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not hbmp or not bits.value:
+            return None
+        old_obj = gdi32.SelectObject(mem_dc, hbmp)
+        if not old_obj:
+            return None
+        for flags in (2, 0):  # PW_RENDERFULLCONTENT first, then legacy fallback
+            ok = user32.PrintWindow(hwnd, mem_dc, flags)
+            if not ok:
+                continue
+            raw = ctypes.string_at(bits.value, w * h * 4)
+            arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))
+            rgb = np.ascontiguousarray(arr[:, :, :3][:, :, ::-1])
+            if rgb.max() > 0:
+                return rgb
+        return None
+    finally:
+        if old_obj:
+            gdi32.SelectObject(mem_dc, old_obj)
+        if hbmp:
+            gdi32.DeleteObject(hbmp)
+        gdi32.DeleteDC(mem_dc)
+        user32.ReleaseDC(hwnd, wnd_dc)
 
 
 def find_conversation_hwnd(title_match: str):
