@@ -455,9 +455,12 @@ class CatalogSeedTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _make_message_db(self, rows):
-        with sqlite3.connect(self.message) as db:
-            db.execute('CREATE TABLE recent_contact_v3_table("40021" TEXT, "40055" TEXT)')
+        from contextlib import closing
+        with closing(sqlite3.connect(self.message)) as db:
+            db.execute('CREATE TABLE IF NOT EXISTS recent_contact_v3_table("40021" TEXT, "40055" TEXT)')
+            db.execute('DELETE FROM recent_contact_v3_table')
             db.executemany('INSERT INTO recent_contact_v3_table VALUES(?,?)', rows)
+            db.commit()
 
     def _seed(self):
         self.profile.write_bytes(b'profile')

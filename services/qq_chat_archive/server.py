@@ -602,14 +602,18 @@ class Archive:
         try:
             state = assistant.load_state(self.root)
             rows, scope = assistant.fetch_rows(self.store, self.config, state)
-            system, user = assistant.build_prompt(rows, scope)
+            system, user = assistant.build_prompt(
+                rows, scope, redact=True,
+                owner_account=str(self.config.get('account') or ''),
+                owner_uid=str(self.config.get('owner_uid') or ''),
+            )
             loop = asyncio.get_running_loop()
             content = await loop.run_in_executor(None, assistant.chat, state, system, user)
             candidates = assistant.parse_candidates(content)
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc))
         except Exception as exc:
-            LOG.warning('assistant generation failed: %s', exc)
+            LOG.warning('assistant generation failed: %s', type(exc).__name__)
             raise web.HTTPBadGateway(text='model request failed')
         if not candidates:
             raise web.HTTPBadRequest(text='model returned no candidates')
