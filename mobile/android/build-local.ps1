@@ -4,7 +4,9 @@ if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'A
 if (-not $env:JAVA_HOME -and (Test-Path 'C:/Program Files/Android/Android Studio/jbr')) {
     $env:JAVA_HOME = 'C:/Program Files/Android/Android Studio/jbr'
 }
-$sourceHash = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($PSScriptRoot))).Substring(0,12)
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$sourceHash = ([System.BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($PSScriptRoot))).Replace('-', '')).Substring(0,12)
+$sha.Dispose()
 $outputRoot = Join-Path $env:TEMP "ai-help-chat-build-$sourceHash"
 Push-Location $PSScriptRoot
 try {

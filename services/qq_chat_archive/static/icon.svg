@@ -1,8 +1,27 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="AI Help Chat (efHelpme)">
-  <rect width="192" height="192" rx="44" fill="#0f766e"/>
-  <rect x="12" y="12" width="168" height="168" rx="34" fill="none" stroke="#99f6e4" stroke-opacity=".55" stroke-width="2.5"/>
-  <path d="M36 44h120a24 24 0 0 1 24 24v54a24 24 0 0 1-24 24H82l-26 20v-20H36a24 24 0 0 1-24-24V68a24 24 0 0 1 24-24z"
-        transform="translate(16 14) scale(.83)" fill="#115e59"/>
-  <text x="96" y="114" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei UI, sans-serif"
-        font-size="64" font-weight="700" fill="#fffdf9">ef</text>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8ea7ad"/>
+      <stop offset="65%" stop-color="#b7c6c4"/>
+      <stop offset="100%" stop-color="#efe8d5"/>
+    </linearGradient>
+  </defs>
+  <rect width="192" height="192" fill="#faf2dd"/>
+  <circle cx="96" cy="96" r="76" fill="url(#bg)"/>
+  <!-- Headband tails -->
+  <polygon points="108,68 134,38 148,52 118,74" fill="#fbf6e8" stroke="#0d0d0d" stroke-width="6" stroke-linejoin="round"/>
+  <polygon points="118,72 156,64 150,86 116,80" fill="#f7be57" stroke="#0d0d0d" stroke-width="6" stroke-linejoin="round"/>
+  <!-- Left & right drooping black ears -->
+  <path d="M62,76 L41,112 C38,120 44,128 53,127 L64,124 Z" fill="#0d0d0d"/>
+  <path d="M126,76 L144,110 C147,118 141,126 132,126 L122,122 Z" fill="#0d0d0d"/>
+  <!-- Face -->
+  <circle cx="94" cy="100" r="39" fill="#fbf6e8" stroke="#0d0d0d" stroke-width="6.5"/>
+  <!-- Headband -->
+  <path d="M60,82 Q94,65 128,82 L126,90 L62,90 Z" fill="#fbf6e8" stroke="#0d0d0d" stroke-width="6" stroke-linejoin="round"/>
+  <!-- Determined triangle eyes -->
+  <polygon points="69,99 84,106 73,115" fill="#0d0d0d"/>
+  <polygon points="116,99 101,106 112,115" fill="#0d0d0d"/>
+  <!-- Nose & mouth -->
+  <polygon points="81,115 99,115 90,124" fill="#0d0d0d" stroke="#0d0d0d" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M90,123 L90,130 M82,133 L90,129 L101,134" fill="none" stroke="#0d0d0d" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

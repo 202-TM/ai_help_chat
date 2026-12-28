@@ -12,6 +12,7 @@ from app import chatapps
 from app.capture import Capture, chat_area, unminimize
 from app.ocr import Reader, read_title, similar
 from app.fill import window_identity
+from app.uia_chat_reader import read_wechat_window_uia, read_window_title_fast
 
 
 def _err(q):
@@ -67,8 +68,10 @@ def run(q, hwnd, enabled, debug_on, app_key=None):
             full = cap.settled()
             if full is not None:
                 reader, lines = None, []  # 调试视图要用，消息区没认出来时就是空的
+                pid, window_title = window_identity(hwnd)
+                uia = read_wechat_window_uia(hwnd, frame=full) if app.key == "wechat" else None
                 area = chat_area(full, layout=app.layout)  # 每次停稳都重算：拖完窗口布局会晚一拍才铺好，只按尺寸变化算一次会锁死
-                if area is None:
+                if area is None and uia is None:
                     if last_geometry is not None:
                         q.put(("area", None, None))
                         last_geometry = None
@@ -77,28 +80,49 @@ def run(q, hwnd, enabled, debug_on, app_key=None):
                         warned = True
                 else:
                     warned = False
-                    cap.area = area  # 采集线程拿它做 diff
-                    x0, y0, x1, y1, bg, y_pane = area
-                    rect = (x0, y0, x1, y1)
-                    crop = full[y_pane:y0, x0:x1]  # 头部：会话名在这里
-                    if head is None or not np.array_equal(crop, head):  # 名字没动就别白跑一次 OCR
-                        head = crop
-                        name = read_title(crop, app)
-                        # OCR 抖一下（「小分队」↔「小分认」）不能分裂出一个新会话
-                        name = next((k for k in readers if similar(k, name)), name) if name else ""
-                        # ponytail: 认不出就沿用上次；开头就认不出给个占位名，总比把消息全丢了强
-                        name = name or title or "当前会话"
-                        if name != title:
-                            title = name
+                    if area is not None:
+                        x0, y0, x1, y1, bg, y_pane = area
+                        cap.area = area  # 采集线程拿它做 diff
+                    else:
+                        x0, y0, x1, y1 = uia["rect"]
+                        bg, y_pane = uia["pane_bg"], 0
+                        cap.area = (x0, y0, x1, y1, bg, 0)
+                    rect = (int(x0), int(y0), int(x1), int(y1))
+                    direct_title = read_window_title_fast(hwnd, app, window_title=window_title) or (
+                        uia["title"] if uia else ""
+                    )
+                    if direct_title:
+                        head = None
+                        if direct_title != title:
+                            title = direct_title
                             q.put(("chat", title))
-                    pid, window_title = window_identity(hwnd)
+                    elif area is not None:
+                        crop = full[y_pane:y0, x0:x1]  # 头部：会话名在这里
+                        if head is None or not np.array_equal(crop, head):  # 名字没动就别白跑一次 OCR
+                            head = crop
+                            name = read_title(crop, app)
+                            # OCR 抖一下（「小分队」↔「小分认」）不能分裂出一个新会话
+                            name = next((k for k in readers if similar(k, name)), name) if name else ""
+                            # ponytail: 认不出就沿用上次；开头就认不出给个占位名，总比把消息全丢了强
+                            name = name or title or "当前会话"
+                            if name != title:
+                                title = name
+                                q.put(("chat", title))
+                    elif not title:
+                        title = "当前会话"
+                        q.put(("chat", title))
                     frame_size = (full.shape[1], full.shape[0])
                     geometry = (rect, frame_size, title, pid, window_title)
                     if geometry != last_geometry:
                         q.put(("area", rect, dict(frame_size=frame_size, chat=title, pid=pid, window_title=window_title)))
                         last_geometry = geometry
                     reader = readers.setdefault(title, Reader(app))
-                    lines = reader.read(full[y0:y1, x0:x1], bg)
+                    if uia is not None:
+                        lines = uia["lines"]
+                        reader.last_ms = uia["elapsed_ms"]
+                        reader.last_boxes = []
+                    else:
+                        lines = reader.read(full[y0:y1, x0:x1], bg)
                     new = reader.new_lines(lines)
                     if new:
                         q.put(("lines", title, new, rect))

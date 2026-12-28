@@ -92,4 +92,28 @@ public class NotificationIdentityTest {
         assertEquals("\u827e\u94ed\u8f69", NotificationIdentity.conversationTitle(
             "\u827e\u94ed\u8f69(2\u6761\u65b0\u6d88\u606f)", null, "QQ"));
     }
+
+    @Test public void stripsUnreadPrefixAndRejectsPrivacyPlaceholders() {
+        assertEquals("张三: 晚上吃啥", NotificationIdentity.stripUnreadPrefix("[2条] 张三: 晚上吃啥"));
+        assertEquals("在吗", NotificationIdentity.stripUnreadPrefix("【3条新消息】在吗"));
+        assertEquals("晚上吃啥", NotificationIdentity.cleanMessageText("[2条] 晚上吃啥"));
+        assertNull(NotificationIdentity.cleanMessageText("2条新消息"));
+        assertNull(NotificationIdentity.cleanMessageText("[1条] 你收到了一条新消息"));
+        assertTrue(NotificationIdentity.isPlaceholderBody("你收到了一条新消息"));
+        assertFalse(NotificationIdentity.isPlaceholderBody("你收到快递了吗"));
+    }
+
+    @Test public void splitsSenderPrefixWithoutBreakingUrls() {
+        String[] dm = NotificationIdentity.splitSenderAndText("小明: 晚上吃火锅吗", "小明", false);
+        assertEquals("小明", dm[0]);
+        assertEquals("晚上吃火锅吗", dm[1]);
+
+        String[] grp = NotificationIdentity.splitSenderAndText("小红：我七点到", "周末群", true);
+        assertEquals("小红", grp[0]);
+        assertEquals("我七点到", grp[1]);
+
+        String[] url = NotificationIdentity.splitSenderAndText("https://example.com/a", "小明", false);
+        assertEquals("小明", url[0]);
+        assertEquals("https://example.com/a", url[1]);
+    }
 }

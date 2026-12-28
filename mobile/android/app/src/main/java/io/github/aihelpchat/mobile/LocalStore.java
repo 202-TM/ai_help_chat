@@ -186,10 +186,100 @@ final class LocalStore extends SQLiteOpenHelper {
         row.put("candidates", "[]");
         getWritableDatabase().insertWithOnConflict("sessions", null, row, SQLiteDatabase.CONFLICT_REPLACE);
     }
-    private long messageCount(String peer) {
+    synchronized long messageCount(String peer) {
         try (Cursor cursor = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM messages WHERE peer=?", new String[]{peer})) {
             return cursor.moveToFirst() ? cursor.getLong(0) : 0;
         }
+    }
+    /** Ensures an explicitly selected peer has an active listening session (auto-generation off). */
+    synchronized JSONObject ensureSession(String id, String source) throws Exception {
+        if (id == null || id.trim().isEmpty()) throw new IllegalArgumentException("请先选择一个聊天对象");
+        if (id.startsWith("import:")) return session(id);
+        String platform = null;
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT platform FROM peers WHERE id=?", new String[]{id})) {
+            if (!cursor.moveToFirst()) throw new IllegalArgumentException("请从列表选择通知会话");
+            platform = cursor.getString(0);
+        }
+        JSONObject existing = session(id);
+        if (existing != null) return existing;
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Shanghai"));
+        String dateFrom = today.minusDays(29).toString();
+        String dateTo = today.toString();
+        long from = today.minusDays(29).atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
+        long to = today.plusDays(1).atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
+        long now = System.currentTimeMillis();
+        String cleanSource = (source != null && (source.equals("all") || source.equals("qq") || source.equals("wechat")))
+            ? source : (platform == null || platform.isEmpty() ? "all" : platform);
+        JSONObject clean = new JSONObject().put("id", id).put("dateFrom", dateFrom)
+            .put("source", cleanSource)
+            .put("dateTo", dateTo).put("from", from).put("to", to).put("listenFrom", now).put("contextFrom", now)
+            .put("auto", false).put("limit", 10)
+            .put("persona", "warm").put("pursuitLevel", 0).put("relation", "").put("style", "");
+        ContentValues row = new ContentValues();
+        row.put("id", id); row.put("config", clean.toString()); row.put("revision", 1L);
+        row.put("status", "已开启监听 · 正在获取通知上下文"); row.put("candidates", "[]");
+        getWritableDatabase().insertWithOnConflict("sessions", null, row, SQLiteDatabase.CONFLICT_REPLACE);
+        return session(id);
+    }
+    /** Returns the latest N messages for UI context preview in chronological order (oldest -> newest). */
+    synchronized JSONArray recentMessages(String peer, int limit) throws Exception {
+        JSONArray result = new JSONArray();
+        if (peer == null || peer.trim().isEmpty()) return result;
+        int cap = Math.max(1, Math.min(20, limit));
+        List<JSONObject> rows = new ArrayList<>();
+        try (Cursor cursor = getReadableDatabase().rawQuery(
+            "SELECT ts,mine,sender,body FROM messages WHERE peer=? ORDER BY ts DESC,rowid DESC LIMIT ?",
+            new String[]{peer, String.valueOf(cap)})) {
+            while (cursor.moveToNext()) {
+                rows.add(new JSONObject().put("ts", cursor.getLong(0))
+                    .put("mine", cursor.getInt(1) == 1)
+                    .put("sender", cursor.getString(2))
+                    .put("text", cursor.getString(3)));
+            }
+        }
+        for (int i = rows.size() - 1; i >= 0; i--) result.put(rows.get(i));
+        return result;
+    }
+    /** Lets the user paste chat snippets directly into the selected peer's context (no auto-generation). */
+    synchronized int appendManualContext(String peer, String rawText) throws Exception {
+        if (peer == null || peer.trim().isEmpty()) throw new IllegalArgumentException("请先选择一个聊天对象");
+        String peerName = "对方";
+        try (Cursor cursor = getReadableDatabase().rawQuery("SELECT name FROM peers WHERE id=?", new String[]{peer})) {
+            if (!cursor.moveToFirst()) throw new IllegalArgumentException("会话不存在，请重新选择联系人");
+            String n = NotificationIdentity.normalizeTitle(cursor.getString(0));
+            if (!n.isEmpty()) peerName = n;
+        }
+        if (session(peer) == null) ensureSession(peer, "all");
+        if (rawText == null || rawText.trim().isEmpty()) throw new IllegalArgumentException("请粘贴至少一条聊天内容");
+        String[] rawLines = rawText.split("\\r?\\n");
+        List<String> lines = new ArrayList<>();
+        for (String line : rawLines) {
+            String trimmed = line.trim();
+            if (!trimmed.isEmpty()) lines.add(trimmed);
+            if (lines.size() >= 30) break;
+        }
+        if (lines.isEmpty()) throw new IllegalArgumentException("请粘贴至少一条聊天内容");
+        long now = System.currentTimeMillis();
+        int added = 0;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            boolean mine = false;
+            String sender = peerName;
+            String text = line;
+            if (line.startsWith("我:") || line.startsWith("我：")) {
+                mine = true; sender = "我"; text = line.substring(2).trim();
+            } else if (line.startsWith("对方:") || line.startsWith("对方：")) {
+                mine = false; sender = peerName; text = line.substring(3).trim();
+            } else {
+                String[] pair = NotificationIdentity.splitSenderAndText(line, peerName, false);
+                sender = pair[0]; text = pair[1];
+            }
+            if (text.isEmpty()) continue;
+            long ts = Math.max(1L, now - (lines.size() - i) * 1000L);
+            String id = NotificationIdentity.digest("manual:" + peer + ":" + ts + ":" + i + ":" + mine + ":" + text);
+            if (appendBackfill(peer, id, ts, mine, sender, text)) added++;
+        }
+        return added;
     }
     /**
      * One-time-per-launch cleanup for identities created by older builds: keep the visible
@@ -346,6 +436,7 @@ final class LocalStore extends SQLiteOpenHelper {
             .put("dateTo", value.getString("dateTo")).put("from", from).put("to", to).put("listenFrom", listenFrom).put("contextFrom", contextFrom)
             .put("auto", value.optBoolean("auto")).put("limit", Math.max(3, Math.min(30, value.optInt("limit", 10))))
             .put("persona", value.optString("persona", "温和自然").substring(0, Math.min(100, value.optString("persona", "温和自然").length())))
+            .put("pursuitLevel", Math.max(0, Math.min(3, value.optInt("pursuitLevel", 0))))
             .put("relation", value.optString("relation", "").substring(0, Math.min(400, value.optString("relation", "").length())))
             .put("style", value.optString("style", "").substring(0, Math.min(200, value.optString("style", "").length())));
         ContentValues row = new ContentValues(); row.put("id", id); row.put("config", clean.toString());

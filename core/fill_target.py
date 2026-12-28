@@ -85,8 +85,12 @@ def fill_control(native, editor, hwnd, text, *, expected_pid=None,
     while True:
         current()
         after = editor.read()
-        if after is not None and _normalise_newlines(after) == _normalise_newlines(expected):
-            return FillResult(True, False, method)
+        if after is not None:
+            norm_after = _normalise_newlines(after)
+            if norm_after == _normalise_newlines(expected):
+                return FillResult(True, False, method)
+            if not before_text and norm_after.strip() == wanted_text.strip():
+                return FillResult(True, False, method)
         if time.monotonic() >= deadline:
             raise RuntimeError('已执行一次填入，但读回未匹配；未重试，请检查输入框以免重复')
         time.sleep(.04)

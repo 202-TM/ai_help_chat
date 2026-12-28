@@ -9,6 +9,11 @@ import org.json.JSONObject;
 
 public final class ChatNotificationService extends NotificationListenerService {
     static volatile boolean connected = false;
+    /** Non-sensitive per-peer structural hint when a selected notification only contains redacted placeholders. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> captureHints = new java.util.concurrent.ConcurrentHashMap<>();
+    static String captureHintFor(String peer) {
+        return (peer == null || peer.isEmpty()) ? "" : captureHints.getOrDefault(peer, "");
+    }
     private static volatile ChatNotificationService instance;
     @Override public void onCreate() { super.onCreate(); instance = this; }
     @Override public void onListenerConnected() {
@@ -73,6 +78,9 @@ public final class ChatNotificationService extends NotificationListenerService {
                 ? Notification.MessagingStyle.Message.getMessagesFromBundleArray(extras.getParcelableArray(Notification.EXTRA_MESSAGES))
                 : java.util.Collections.emptyList();
             boolean changed = false;
+            int extracted = 0;
+            boolean isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION);
+            long baseTs = notification.when > 0 ? notification.when : sbn.getPostTime();
             if (!messages.isEmpty()) {
                 Person me = extras.getParcelable(Notification.EXTRA_MESSAGING_PERSON);
                 for (Notification.MessagingStyle.Message message : messages) {
@@ -84,24 +92,93 @@ public final class ChatNotificationService extends NotificationListenerService {
                     String who = sender == null || NotificationIdentity.normalizeTitle(sender.getName()).isEmpty()
                         ? title : NotificationIdentity.normalizeTitle(sender.getName());
                     String text = message.getText().toString();
+                    if (text.trim().isEmpty()) continue;
+                    extracted++;
                     String id = NotificationIdentity.digest(peer + ":" + message.getTimestamp() + ":" + who + ":" + text);
                     boolean added = backfill
                         ? store.appendBackfill(peer, id, message.getTimestamp(), mine, who, text)
                         : store.append(peer, id, message.getTimestamp(), mine, who, text);
                     if (!backfill && RealtimePolicy.shouldTrigger(added, mine, scope.optBoolean("auto"), message.getTimestamp(), scope.optLong("listenFrom"))) changed = true;
                 }
-            } else {
-                CharSequence body = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
-                if (body == null) body = extras.getCharSequence(Notification.EXTRA_TEXT);
-                if (body != null && !body.toString().trim().isEmpty() && !NotificationIdentity.isUnreadSummary(body)) {
-                    long ts = notification.when > 0 ? notification.when : sbn.getPostTime();
-                    String text = body.toString();
-                    boolean added = backfill
-                        ? store.appendBackfill(peer, NotificationIdentity.digest(peer + ":" + ts + ":" + text), ts, false, title, text)
-                        : store.append(peer, NotificationIdentity.digest(peer + ":" + ts + ":" + text), ts, false, title, text);
-                    if (!backfill) changed = RealtimePolicy.shouldTrigger(added, false, scope.optBoolean("auto"), ts, scope.optLong("listenFrom"));
+            }
+            if (extracted == 0) {
+                CharSequence[] lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+                if (lines != null && lines.length > 0) {
+                    java.util.List<String> valid = new java.util.ArrayList<>();
+                    for (CharSequence line : lines) {
+                        String cleaned = NotificationIdentity.cleanMessageText(line);
+                        if (cleaned != null) valid.add(cleaned);
+                    }
+                    for (int i = 0; i < valid.size(); i++) {
+                        String[] pair = NotificationIdentity.splitSenderAndText(valid.get(i), title, isGroup);
+                        String who = pair[0], text = pair[1];
+                        if (text.isEmpty()) continue;
+                        extracted++;
+                        long ts = Math.max(1L, baseTs - (valid.size() - 1 - i));
+                        String id = NotificationIdentity.digest(peer + ":" + ts + ":" + who + ":" + text);
+                        boolean added = backfill
+                            ? store.appendBackfill(peer, id, ts, false, who, text)
+                            : store.append(peer, id, ts, false, who, text);
+                        if (!backfill && RealtimePolicy.shouldTrigger(added, false, scope.optBoolean("auto"), ts, scope.optLong("listenFrom"))) changed = true;
+                    }
                 }
             }
+            if (extracted == 0) {
+                CharSequence body = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+                if (body == null || NotificationIdentity.cleanMessageText(body) == null) body = extras.getCharSequence(Notification.EXTRA_TEXT);
+                if (body != null && body.toString().indexOf('\n') >= 0) {
+                    String[] parts = body.toString().split("\\r?\\n");
+                    java.util.List<String> valid = new java.util.ArrayList<>();
+                    for (String part : parts) {
+                        String cleaned = NotificationIdentity.cleanMessageText(part);
+                        if (cleaned != null) valid.add(cleaned);
+                    }
+                    for (int i = 0; i < valid.size(); i++) {
+                        String[] pair = NotificationIdentity.splitSenderAndText(valid.get(i), title, isGroup);
+                        String who = pair[0], text = pair[1];
+                        if (text.isEmpty()) continue;
+                        extracted++;
+                        long ts = Math.max(1L, baseTs - (valid.size() - 1 - i));
+                        String id = NotificationIdentity.digest(peer + ":" + ts + ":" + who + ":" + text);
+                        boolean added = backfill
+                            ? store.appendBackfill(peer, id, ts, false, who, text)
+                            : store.append(peer, id, ts, false, who, text);
+                        if (!backfill && RealtimePolicy.shouldTrigger(added, false, scope.optBoolean("auto"), ts, scope.optLong("listenFrom"))) changed = true;
+                    }
+                } else if (body != null) {
+                    String cleaned = NotificationIdentity.cleanMessageText(body);
+                    if (cleaned != null) {
+                        String[] pair = NotificationIdentity.splitSenderAndText(cleaned, title, isGroup);
+                        String who = pair[0], text = pair[1];
+                        if (!text.isEmpty()) {
+                            extracted++;
+                            String id = NotificationIdentity.digest(peer + ":" + baseTs + ":" + who + ":" + text);
+                            boolean added = backfill
+                                ? store.appendBackfill(peer, id, baseTs, false, who, text)
+                                : store.append(peer, id, baseTs, false, who, text);
+                            if (!backfill) changed = RealtimePolicy.shouldTrigger(added, false, scope.optBoolean("auto"), baseTs, scope.optLong("listenFrom"));
+                        }
+                    } else if (NotificationIdentity.isPlaceholderBody(body)) {
+                        captureHints.put(peer, "privacy_redacted");
+                    }
+                }
+            }
+            if (extracted == 0 && notification.tickerText != null) {
+                String cleaned = NotificationIdentity.cleanMessageText(notification.tickerText);
+                if (cleaned != null && !cleaned.equals(title) && !cleaned.equals(wechat ? "微信" : "QQ")) {
+                    String[] pair = NotificationIdentity.splitSenderAndText(cleaned, title, isGroup);
+                    String who = pair[0], text = pair[1];
+                    if (!text.isEmpty()) {
+                        extracted++;
+                        String id = NotificationIdentity.digest(peer + ":" + baseTs + ":" + who + ":" + text);
+                        boolean added = backfill
+                            ? store.appendBackfill(peer, id, baseTs, false, who, text)
+                            : store.append(peer, id, baseTs, false, who, text);
+                        if (!backfill) changed = RealtimePolicy.shouldTrigger(added, false, scope.optBoolean("auto"), baseTs, scope.optLong("listenFrom"));
+                    }
+                }
+            }
+            if (extracted > 0) captureHints.remove(peer);
             if (changed) {
                 var latest = store.context(store.session(peer));
                 if (latest.length() > 0 && !latest.getJSONObject(0).optBoolean("mine")) DraftEngine.schedule(this, peer, false);

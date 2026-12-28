@@ -11,7 +11,8 @@ hiddenimports = [
     # 父进程这边 engine 也是运行时才走到，一并钉死，别指望静态分析都能扫出来
     "app.worker", "app.capture", "app.ocr", "app.fill", "app.overlay", "app.settings",
     "app.version", "app.update", "app.debugwin", "app.qq_group", "app.wechat_moect",
-    "app.ui_theme", "app.onboarding",
+    "app.ui_theme", "app.onboarding", "app.spotlight_tour", "app.hotkey",
+    "app.uia_chat_reader", "app.activity", "app.i18n", "app.chatapps",
     "app.wechat_key_extract",
     "app.session_share", "app.lan_exchange", "app.session_store", "core.session_transfer",
     "app.window_receiver", "app.client_launch", "core.window_feed", "core.live_context",

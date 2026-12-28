@@ -813,6 +813,13 @@ def make_icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
     elif name == "search":
         p.drawEllipse(QPointF(s * 0.44, s * 0.44), s * 0.24, s * 0.24)
         p.drawLine(QPointF(s * 0.62, s * 0.62), QPointF(s * 0.82, s * 0.82))
+    elif name == "target":
+        p.drawEllipse(QPointF(c, c), s * 0.28, s * 0.28)
+        p.drawEllipse(QPointF(c, c), s * 0.08, s * 0.08)
+        p.drawLine(QPointF(c, s * 0.08), QPointF(c, s * 0.22))
+        p.drawLine(QPointF(c, s * 0.78), QPointF(c, s * 0.92))
+        p.drawLine(QPointF(s * 0.08, c), QPointF(s * 0.22, c))
+        p.drawLine(QPointF(s * 0.78, c), QPointF(s * 0.92, c))
     elif name == "bolt":
         bolt = QPolygonF([
             QPointF(s * 0.42, s * 0.08),

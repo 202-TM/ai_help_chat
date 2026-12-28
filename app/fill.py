@@ -46,6 +46,9 @@ _bind(k32,'GlobalFree',[w.HGLOBAL],w.HGLOBAL)
 for name,args,result in [
     ('IsWindow',[w.HWND],w.BOOL),('IsIconic',[w.HWND],w.BOOL),('ShowWindow',[w.HWND,ctypes.c_int],w.BOOL),
     ('GetForegroundWindow',[],w.HWND),('SetForegroundWindow',[w.HWND],w.BOOL),
+    ('BringWindowToTop',[w.HWND],w.BOOL),
+    ('SetWindowPos',[w.HWND,w.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,w.UINT],w.BOOL),
+    ('AllowSetForegroundWindow',[w.DWORD],w.BOOL),
     ('GetWindowThreadProcessId',[w.HWND,ctypes.POINTER(w.DWORD)],w.DWORD),
     ('GetWindowTextW',[w.HWND,w.LPWSTR,ctypes.c_int],ctypes.c_int),
     ('GetWindowRect',[w.HWND,ctypes.POINTER(w.RECT)],w.BOOL),
@@ -116,14 +119,24 @@ class WindowsPaste:
     def activate(self,hwnd):
         current=k32.GetCurrentThreadId();attached=[]
         message=w.MSG();u32.PeekMessageW(ctypes.byref(message),None,0,0,0)
+        # 突破 Windows 前台锁：先把目标窗口提到顶层 Z 序再立即取消置顶，不触发 Alt 菜单。
+        swp_flags=0x0001|0x0002|0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+        try:
+            u32.AllowSetForegroundWindow(0xFFFFFFFF)
+        except Exception:
+            pass
         try:
             for window in (u32.GetForegroundWindow(),hwnd):
                 tid=u32.GetWindowThreadProcessId(window,None) if window else 0
                 if tid and tid!=current and tid not in attached and u32.AttachThreadInput(current,tid,True):attached.append(tid)
+            u32.SetWindowPos(hwnd,ctypes.c_void_p(-1),0,0,0,0,swp_flags)
+            u32.SetWindowPos(hwnd,ctypes.c_void_p(-2),0,0,0,0,swp_flags)
+            u32.BringWindowToTop(hwnd)
             deadline=time.monotonic()+.7
             while time.monotonic()<deadline:
                 u32.SetForegroundWindow(hwnd)
                 if u32.GetForegroundWindow()==hwnd:return
+                u32.BringWindowToTop(hwnd)
                 time.sleep(.025)
         finally:
             for tid in reversed(attached):u32.AttachThreadInput(current,tid,False)
@@ -216,13 +229,30 @@ class WindowsPaste:
         if self.cursor()==point:u32.SetCursorPos(*old)
 
 
+def focus_window(hwnd):
+    """恢复（若已最小化）并将指定聊天窗口置顶聚焦到前台。"""
+    if not hwnd or not u32.IsWindow(hwnd):
+        raise RuntimeError('聊天窗口已关闭，请先重新打开对应聊天窗口')
+    native = WindowsPaste()
+    native.restore(hwnd)
+    native.activate(hwnd)
+
+
 def fill(hwnd,area,text,*,frame_size=None,expected_pid=None,expected_title=None,guard=None,
          app_key=None,expected_chat=None):
     from app.uia_composer import UIAComposer
+    from core.fill_target import paste_once
     context=u32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4)) if hasattr(u32,'SetThreadDpiAwarenessContext') else None
     try:
-        with UIAComposer(hwnd,app_key,expected_chat) as editor:
-            return fill_control(WindowsPaste(),editor,hwnd,text,expected_pid=expected_pid,
-                                expected_title=expected_title,guard=guard)
+        try:
+            with UIAComposer(hwnd,app_key,expected_chat) as editor:
+                return fill_control(WindowsPaste(),editor,hwnd,text,expected_pid=expected_pid,
+                                    expected_title=expected_title,guard=guard)
+        except RuntimeError as exc:
+            # 若目标窗口已核验标题且未开放 UIA 输入控件（如部分客户端），允许在未写过的前提下退回坐标点击粘贴。
+            if '未找到可识别的聊天输入控件' not in str(exc) or not area:
+                raise
+            return paste_once(WindowsPaste(),hwnd,area,text,frame_size=frame_size,
+                              expected_pid=expected_pid,expected_title=expected_title,guard=guard)
     finally:
         if context:u32.SetThreadDpiAwarenessContext(context)

@@ -144,11 +144,23 @@ class OnboardingDialog(QDialog):
         header.setSpacing(12)
         mark = QLabel("ef")
         mark.setAlignment(Qt.AlignCenter)
-        mark.setFixedSize(38, 38)
-        mark.setStyleSheet(
-            f"QLabel {{ background: {ui.ACCENT}; color: {ui.ACCENT_TEXT}; "
-            f"border: 2px solid {ui.LINE}; border-radius: 0px; font-size: 16px; font-weight: 800; }}"
-        )
+        mark.setFixedSize(40, 40)
+        icon_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "app-icon.png")
+        if os.path.exists(icon_file):
+            from PySide6.QtGui import QIcon, QPixmap
+            pix = QPixmap(icon_file)
+            if not pix.isNull():
+                self.setWindowIcon(QIcon(pix))
+                mark.setText("")
+                mark.setPixmap(pix.scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                mark.setStyleSheet(
+                    f"QLabel {{ background: #FAF2DD; border: 2px solid {ui.LINE}; border-radius: 0px; padding: 2px; }}"
+                )
+        if mark.text():
+            mark.setStyleSheet(
+                f"QLabel {{ background: {ui.ACCENT}; color: {ui.ACCENT_TEXT}; "
+                f"border: 2px solid {ui.LINE}; border-radius: 0px; font-size: 16px; font-weight: 800; }}"
+            )
         header.addWidget(mark)
         head_text = QVBoxLayout()
         head_text.setSpacing(2)

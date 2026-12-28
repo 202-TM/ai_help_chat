@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 文档与常见问题（FAQ）
+    url: https://github.com/202-TM/ai_help_chat/blob/main/%E4%BD%BF%E7%94%A8%E6%95%99%E7%A8%8B.md
+    about: 查看双端操作原理、感情养成指南与常见问题排查
+  - name: 获取最新稳定版本
+    url: https://github.com/202-TM/ai_help_chat/releases/latest
+    about: 查看版本变更说明与 SHA-256 校验文件

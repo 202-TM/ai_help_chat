@@ -18,5 +18,9 @@
   "thinking": false,
   "check_update": false,
   "debug_view": false,
+  "close_action": "ask",
+  "notify_on_switch": true,
+  "qq_main_window": true,
+  "global_hotkey": "Alt+Q",
   "app_profiles": {}
 }

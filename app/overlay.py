@@ -8,13 +8,16 @@ from math import isfinite
 from types import SimpleNamespace
 
 from PySide6.QtCore import QDate, QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidgetItem, QPushButton,
-    QSizeGrip, QSizePolicy, QProgressBar, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidgetItem,
+    QMenu, QPushButton, QSizeGrip, QSizePolicy, QProgressBar, QStackedWidget, QSystemTrayIcon,
+    QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from app import activity, i18n, provider_state, settings, ui_theme as ui
+from app.hotkey import GlobalHotkey
+from app.spotlight_tour import SpotlightTourOverlay, TourStep
 from app.ui_theme import (
     CheckBox, ComboBox, EditableComboBox, HyperlinkButton, IndeterminateProgressBar,
     LineEdit, ListWidget, PasswordLineEdit, PlainTextEdit, ScrollArea, SearchLineEdit,
@@ -32,6 +35,18 @@ _RELATIONSHIPS = [
     ("恋人", "romantic partners"), ("朋友", "friends"), ("同事", "colleagues"),
     ("家人", "family"), ("自定义", None),
 ]
+
+
+def _find_app_icon() -> str:
+    import sys
+    roots = [os.path.dirname(os.path.abspath(__file__))]
+    if getattr(sys, "_MEIPASS", None):
+        roots.insert(0, os.path.join(sys._MEIPASS, "app"))
+    for base in roots:
+        cand = os.path.join(base, "assets", "app-icon.png")
+        if os.path.isfile(cand):
+            return cand
+    return ""
 
 
 def _choice(answers, name):
@@ -270,10 +285,11 @@ class _ActivityStrip(QPushButton):
 
 
 class _MainWindow(QWidget):
-    """抽象漫画网点+斜切几何画布主窗；尺寸跨断点时触发 _relayout。"""
-    def __init__(self, relayout):
+    """抽象漫画网点+斜切几何画布主窗；尺寸跨断点时触发 _relayout，关闭时可由托盘策略接管。"""
+    def __init__(self, relayout, on_close_request=None):
         super().__init__()
         self._relayout = relayout
+        self._on_close_request = on_close_request
         ui.theme_bus().changed.connect(self.update)
 
     def paintEvent(self, event):
@@ -283,6 +299,182 @@ class _MainWindow(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._relayout(event.size().width(), event.size().height())
+
+    def closeEvent(self, event):
+        if callable(self._on_close_request):
+            self._on_close_request(event)
+        if event.isAccepted():
+            super().closeEvent(event)
+
+
+class _CloseConfirmDialog(QDialog):
+    """关闭主窗口时的漫画分镜确认框：隐藏到托盘后台维护 vs 彻底退出，支持记住选择。"""
+
+    def __init__(self, parent=None, icon_path="", hotkey_label="Alt+Q"):
+        super().__init__(parent)
+        self.choice = "cancel"
+        self.setWindowTitle("关闭主窗口")
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setModal(True)
+        self.setFixedWidth(360)
+        ui.theme_bus().changed.connect(self.update)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        if icon_path and os.path.isfile(icon_path):
+            badge = QLabel(self)
+            badge.setFixedSize(32, 32)
+            badge.setAlignment(Qt.AlignCenter)
+            pix = QPixmap(icon_path)
+            if not pix.isNull():
+                badge.setPixmap(pix.scaled(26, 26, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                badge.setStyleSheet(f"QLabel {{ background: #FAF2DD; border: 2px solid {ui.LINE}; padding: 1px; }}")
+                head.addWidget(badge)
+        head.addWidget(_ribbon_heading("关闭主窗口", 15), 0, Qt.AlignLeft)
+        head.addStretch(1)
+        lay.addLayout(head)
+
+        hk_tip = f"按 {hotkey_label} 或" if hotkey_label else ""
+        desc = _tlabel(
+            f"隐藏到系统托盘后，助手会继续在后台待命；{hk_tip}点击右下角托盘图标可随时呼出。",
+            12.5, "soft", parent=self,
+        )
+        desc.setWordWrap(True)
+        lay.addWidget(desc)
+
+        self.rememberCheck = CheckBox("记住我的选择（之后可在「配置」修改）", self)
+        self.rememberCheck.setChecked(False)
+        lay.addWidget(self.rememberCheck)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+        tray_btn = ui.make_button("primary", "隐藏到托盘", self)
+        tray_btn.clicked.connect(lambda: self._pick("tray"))
+        exit_btn = ui.make_button("danger", "彻底退出", self)
+        exit_btn.clicked.connect(lambda: self._pick("exit"))
+        cancel_btn = ui.make_button("secondary", "取消", self)
+        cancel_btn.clicked.connect(lambda: self._pick("cancel"))
+        btns.addWidget(tray_btn, 1)
+        btns.addWidget(exit_btn)
+        btns.addWidget(cancel_btn)
+        lay.addLayout(btns)
+
+    def _pick(self, choice: str):
+        self.choice = choice
+        self.accept() if choice != "cancel" else self.reject()
+
+    def remember(self) -> bool:
+        return bool(self.rememberCheck.isChecked())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        ui.paint_manga_canvas(painter, QRectF(self.rect()), draw_border=True)
+
+
+class _SwitchToast(QWidget):
+    """不抢焦点的轻量会话切换提醒条：提示当前维护对象并提供一键生成/显示/关闭提醒。"""
+
+    def __init__(self, *, icon_path="", on_generate=None, on_show=None, on_disable=None):
+        super().__init__(None)
+        self._on_generate = on_generate
+        self._on_show = on_show
+        self._on_disable = on_disable
+        self.setWindowFlags(
+            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+        )
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFixedWidth(332)
+        ui.theme_bus().changed.connect(self.update)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        if icon_path and os.path.isfile(icon_path):
+            ico = QLabel(self)
+            ico.setFixedSize(26, 26)
+            ico.setAlignment(Qt.AlignCenter)
+            pix = QPixmap(icon_path)
+            if not pix.isNull():
+                ico.setPixmap(pix.scaled(22, 22, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                ico.setStyleSheet(f"QLabel {{ background: #FAF2DD; border: 2px solid {ui.LINE}; }}")
+                top.addWidget(ico)
+        self._badge = _tlabel("已切换聊天对象", 11, "accent", True, pill=True, parent=self)
+        top.addWidget(self._badge, 0, Qt.AlignLeft)
+        top.addStretch(1)
+        close_btn = _tool("close", "关闭提醒", self.hide, self, size=24)
+        top.addWidget(close_btn)
+        lay.addLayout(top)
+
+        self._titleLabel = _tlabel("", 13.5, "text", True, parent=self)
+        self._titleLabel.setWordWrap(True)
+        lay.addWidget(self._titleLabel)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        gen_btn = ui.make_button("primary", "⚡ 立即生成", self)
+        gen_btn.setFixedHeight(30)
+        gen_btn.clicked.connect(self._click_generate)
+        show_btn = ui.make_button("secondary", "打开窗口", self)
+        show_btn.setFixedHeight(30)
+        show_btn.clicked.connect(self._click_show)
+        off_btn = ui.make_button("ghost", "不再提醒", self)
+        off_btn.setFixedHeight(30)
+        off_btn.clicked.connect(self._click_disable)
+        row.addWidget(gen_btn)
+        row.addWidget(show_btn)
+        row.addWidget(off_btn)
+        lay.addLayout(row)
+
+    def popup(self, title: str, subtitle: str = ""):
+        self._badge.setText(subtitle or "已切换聊天对象")
+        self._titleLabel.setText(title)
+        self.adjustSize()
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            x = geo.right() - self.width() - 18
+            y = geo.bottom() - self.height() - 18
+            self.move(max(geo.left() + 8, x), max(geo.top() + 8, y))
+        self.show()
+        self._timer.start(5500)
+
+    def enterEvent(self, event):
+        self._timer.stop()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._timer.start(2500)
+        super().leaveEvent(event)
+
+    def _click_generate(self):
+        self.hide()
+        if callable(self._on_generate):
+            self._on_generate()
+
+    def _click_show(self):
+        self.hide()
+        if callable(self._on_show):
+            self._on_show()
+
+    def _click_disable(self):
+        self.hide()
+        if callable(self._on_disable):
+            self._on_disable()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        ui.paint_manga_canvas(painter, QRectF(self.rect()), draw_border=True)
 
 
 class _ReplyCard(_Surface):
@@ -306,30 +498,27 @@ class _ReplyCard(_Surface):
         )
         top.addWidget(badge, 0, Qt.AlignLeft)
         top.addStretch(1)
-        self.copyButton = _tool("copy", "复制这条回复", lambda: owner._copy(index), self, size=28)
-        top.addWidget(self.copyButton)
         box.addLayout(top)
         self.text = _label(owner.cands[index], 14, "text")
         self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         box.addWidget(self.text)
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        self.fillButton = bind(ui.make_button("primary" if recommended else "secondary", "", self),
-                               lambda: T("复制") if is_archived_chat(owner._shown) else T("填入"))
-        bind(self.fillButton, lambda: (T("复制") if is_archived_chat(owner._shown) else T("填入")) + " " + title(), "setAccessibleName")
-        self.fillButton.clicked.connect(lambda: owner._fill(index))
-        bottom.addWidget(self.fillButton)
+        self.copyButton = bind(ui.make_button("primary" if recommended else "secondary", "", self),
+                               lambda: T("复制回复"))
+        bind(self.copyButton, lambda: T("复制回复") + " " + title(), "setAccessibleName")
+        self.copyButton.clicked.connect(lambda: owner._copy(index))
+        bottom.addWidget(self.copyButton)
         box.addLayout(bottom)
         self.set_compact(owner._compact)
 
     def set_available(self, enabled):
-        self.fillButton.setEnabled(enabled)
         self.copyButton.setEnabled(enabled)
 
     def set_compact(self, compact):
         # 严格遵守 bubble-right 安全盒：右侧为 24px 尖尾留足 38px 边距
         self.box.setContentsMargins(16, 14, 38, 14) if compact else self.box.setContentsMargins(20, 16, 40, 16)
-        self.fillButton.setMinimumWidth(84 if compact else 102)
+        self.copyButton.setMinimumWidth(88 if compact else 106)
 
 
 class Overlay:
@@ -338,7 +527,8 @@ class Overlay:
                  on_archive_synced=None, on_archive_load_failed=None, on_archive_fetch_done=None,
                  on_view_changed=None, is_busy_of=None, can_auto_switch=None, on_follow_toggled=None,
                  on_auto_persona=None, on_persona_changed=None,
-                 archive_config=None, moect_root=None, on_capture_platform_changed=None):
+                 archive_config=None, moect_root=None, on_capture_platform_changed=None,
+                 on_focus_window=None, has_live_window_for=None):
         """result_of(会话名) → 那个会话上次的结果或 None；切着看别的会话时用它把旧结果放回来。
         on_target_change(会话名, 人名) → 用户在群里挑了回复对象。
         on_toggle_debug(开不开) → 开关调试视图那个独立窗口。"""
@@ -346,6 +536,8 @@ class Overlay:
         ui.apply_theme(self.app)
         self.sound = ui.ClickSound(self.app)
         self.on_fill = on_fill
+        self.on_focus_window = on_focus_window
+        self.has_live_window_for = has_live_window_for
         self.on_toggle_capture = on_toggle_capture
         self.on_capture_platform_changed = on_capture_platform_changed
         self._chat_platforms = {}
@@ -367,7 +559,6 @@ class Overlay:
         self.on_auto_persona = on_auto_persona
         self.on_persona_changed = on_persona_changed
         self.result_of = result_of
-        self._onboarding_dialog = None
         self._ocr_history_open = False
         self.cands = []
         self.cards = []
@@ -387,7 +578,14 @@ class Overlay:
         self._update_info: dict | None = None
         self.on_check_update = None
         self.on_install_update = None
-        self.win = _MainWindow(self._relayout)
+        self._force_quit = False
+        self._tray = None
+        self._trayHintShown = False
+        self._trayNotifyAction = None
+        self._switchToast = None
+        self._lastSwitchNotice = ("", 0.0)
+        self._hotkey = GlobalHotkey(self.app, self._on_hotkey_triggered)
+        self.win = _MainWindow(self._relayout, on_close_request=self._handle_close_request)
         self.win.setObjectName("assistantWindow")
         self.win.setWindowTitle("AI Help Chat")
         self.win.setWindowFlags(Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
@@ -402,8 +600,17 @@ class Overlay:
         title.setSpacing(6)
         self._brandMark = QLabel("ef", header)
         self._brandMark.setAlignment(Qt.AlignCenter)
-        self._brandMark.setFixedSize(26, 26)
+        self._brandMark.setFixedSize(28, 28)
         self._brandMark.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._brandIconPath = _find_app_icon()
+        if self._brandIconPath:
+            _ico_pix = QPixmap(self._brandIconPath)
+            if not _ico_pix.isNull():
+                self.win.setWindowIcon(QIcon(_ico_pix))
+                self._brandMark.setText("")
+                self._brandMark.setPixmap(
+                    _ico_pix.scaled(22, 22, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                )
         title.addWidget(self._brandMark)
         self._brandName = _label("efHelpme", 15, "text", True, parent=header)
         self._brandName.setWordWrap(False)
@@ -471,12 +678,19 @@ class Overlay:
         self._build_home()
         self._build_settings()
         self._build_activity()
+        from app import onboarding
+        self._spotlightTour = SpotlightTourOverlay(
+            self.win, self._tour_steps, on_finish=lambda: onboarding.mark_seen())
+        self._tourTimer = QTimer(self.win, singleShot=True)
+        self._tourTimer.timeout.connect(self.open_onboarding)
+        self._setup_tray()
+        self._apply_global_hotkey(settings.global_hotkey(), quiet=True)
         activity.bus().entry_added.connect(self._on_activity_entry)
         activity.bus().cleared.connect(self._on_activity_cleared)
         outer.addWidget(_hairline(self.win, strong=True))
         footer = QHBoxLayout()
         footer.setContentsMargins(18, 8, 8, 8)
-        footer.addWidget(_tlabel(lambda: f"{T('仅填入输入框 · 发送由你确认')} · v{VERSION}", 11, "muted"), 1)
+        footer.addWidget(_tlabel(lambda: f"{T('仅生成与复制建议 · 发送由你确认')} · v{VERSION}", 11, "muted"), 1)
         grip = QSizeGrip(self.win)
         grip.setFixedSize(16, 16)
         footer.addWidget(grip, 0, Qt.AlignBottom)
@@ -523,6 +737,8 @@ class Overlay:
         self.feed.setFixedHeight(max(100, min(240, int(h * 0.25))))
         if getattr(self, "transition", None) is not None:
             self.transition.setGeometry(self.win.rect())
+        if getattr(self, "_spotlightTour", None) is not None:
+            self._spotlightTour.sync_geometry()
 
     def _toggle_theme(self):
         mode = ui.cycle_scene(self.app)
@@ -558,10 +774,15 @@ class Overlay:
             pill.hide()
 
     def _refresh_chrome_styles(self):
-        self._brandMark.setStyleSheet(
-            f"QLabel {{ background: {ui.ACCENT}; color: {ui.ACCENT_TEXT}; "
-            f"border: 2px solid {ui.LINE}; border-radius: 0px; font-size: 12px; font-weight: 900; }}"
-        )
+        if getattr(self, "_brandIconPath", "") and not self._brandMark.pixmap().isNull():
+            self._brandMark.setStyleSheet(
+                f"QLabel {{ background: #FAF2DD; border: 2px solid {ui.LINE}; border-radius: 0px; padding: 1px; }}"
+            )
+        else:
+            self._brandMark.setStyleSheet(
+                f"QLabel {{ background: {ui.ACCENT}; color: {ui.ACCENT_TEXT}; "
+                f"border: 2px solid {ui.LINE}; border-radius: 0px; font-size: 12px; font-weight: 900; }}"
+            )
         self.settingsButton.setIcon(ui.make_icon("settings", ui.TEXT, 14))
         self._refresh_config_pill()
         self.updateBar.setStyleSheet(
@@ -675,7 +896,7 @@ class Overlay:
         chat_row = QHBoxLayout()
         chat_row.setSpacing(4)
         self.capturePlatformBox = self._platform_box()
-        self.capturePlatformBox.setFixedWidth(72)
+        self.capturePlatformBox.setFixedWidth(86)
         chat_row.addWidget(self.capturePlatformBox)
         self.chatBox = _FitCombo()
         self.chatBox.setMinimumContentsLength(1)
@@ -685,6 +906,14 @@ class Overlay:
         bind(self.chatBox, "切换当前养成的聊天对象", "setToolTip")
         self.chatBox.currentIndexChanged.connect(self._on_chat_selected)
         chat_row.addWidget(self.chatBox, 1)
+        self.focusWindowBtn = _tool(
+            "target",
+            "聚焦并锁定当前聊天窗口（切回微信/QQ并同步聊天对象）",
+            self._focus_chat_window,
+            self.home,
+            size=32,
+        )
+        chat_row.addWidget(self.focusWindowBtn)
         self.searchToggleBtn = _tool("search", "搜索 / 切换 QQ 或微信会话", self._toggle_search_drawer, self.home, size=32)
         chat_row.addWidget(self.searchToggleBtn)
         body.addLayout(chat_row)
@@ -780,7 +1009,7 @@ class Overlay:
         target_row.addWidget(self.targetBox, 1)
         self.atCheck = bind(CheckBox(""), "带 @")
         self.atCheck.setChecked(True)
-        bind(self.atCheck, "填入时在开头加「@名字 」。只是普通文字，不会变成真正的 @", "setToolTip")
+        bind(self.atCheck, "复制时在开头加「@名字 」。只是普通文字，不会变成真正的 @", "setToolTip")
         target_row.addWidget(self.atCheck)
         self.targetRow.hide()
         body.addWidget(self.targetRow)
@@ -1121,6 +1350,56 @@ class Overlay:
         redact_row.addWidget(self.redactSwitch)
         box.addLayout(redact_row)
         body.addWidget(preference)
+
+        # 第 2.5 块：窗口维护、关闭行为、切换提醒与全局快捷键（均可在设置自由开关）
+        window_card = _Surface(shape="panel", variant=0)
+        wbox = QVBoxLayout(window_card)
+        wbox.setContentsMargins(16, 15, 16, 16)
+        wbox.setSpacing(10)
+        wbox.addWidget(_tlabel("3 · 窗口维护、关闭与提醒", 15, "text", True))
+        qq_main_row = QHBoxLayout()
+        qq_main_row.addWidget(_tlabel("直接识别 QQ 主窗口（无需弹小窗）", 13), 1)
+        self.qqMainSwitch = SwitchButton(window_card)
+        bind(self.qqMainSwitch, "开", "setOnText")
+        bind(self.qqMainSwitch, "关", "setOffText")
+        bind(self.qqMainSwitch, "允许直接读取新版 QQ NT 主窗口中的聊天区", "setToolTip")
+        bind(self.qqMainSwitch, "允许直接识别 QQ 主窗口", "setAccessibleName")
+        qq_main_row.addWidget(self.qqMainSwitch)
+        wbox.addLayout(qq_main_row)
+
+        close_row = QHBoxLayout()
+        close_label = _tlabel("点击关闭按钮时", 13)
+        close_row.addWidget(close_label, 1)
+        self.closeActionBox = ComboBox()
+        self.closeActionBox.addItems(["每次询问（推荐）", "隐藏到托盘后台维护", "直接退出程序"])
+        self.closeActionBox.setMinimumWidth(150)
+        bind(self.closeActionBox, "关闭窗口行为", "setAccessibleName")
+        close_label.setBuddy(self.closeActionBox)
+        close_row.addWidget(self.closeActionBox)
+        wbox.addLayout(close_row)
+
+        notify_row = QHBoxLayout()
+        notify_row.addWidget(_tlabel("切换聊天窗口时弹出提醒", 13), 1)
+        self.switchNotifySwitch = SwitchButton(window_card)
+        bind(self.switchNotifySwitch, "开", "setOnText")
+        bind(self.switchNotifySwitch, "关", "setOffText")
+        bind(self.switchNotifySwitch, "后台维护或自动切窗时弹出轻量提醒条（不抢焦点）", "setToolTip")
+        bind(self.switchNotifySwitch, "切换窗口时弹出提醒", "setAccessibleName")
+        notify_row.addWidget(self.switchNotifySwitch)
+        wbox.addLayout(notify_row)
+
+        hotkey_row = QHBoxLayout()
+        hotkey_label = _tlabel("全局一键召唤快捷键", 13)
+        hotkey_row.addWidget(hotkey_label, 1)
+        self.hotkeyBox = ComboBox()
+        self.hotkeyBox.addItems(["Alt+Q（推荐）", "Ctrl+Shift+R", "Ctrl+Alt+A", "关闭快捷键"])
+        self.hotkeyBox.setMinimumWidth(150)
+        bind(self.hotkeyBox, "全局一键召唤快捷键", "setAccessibleName")
+        hotkey_label.setBuddy(self.hotkeyBox)
+        hotkey_row.addWidget(self.hotkeyBox)
+        wbox.addLayout(hotkey_row)
+        wbox.addWidget(_tlabel("按快捷键可从托盘直接呼出并抓取当前聊天生成回复。", 11, "muted"))
+        body.addWidget(window_card)
 
         self.settingsFeedback = _label("", 13, "ok")
         self.settingsFeedback.hide()
@@ -1658,6 +1937,11 @@ class Overlay:
         self.targetSwitch.setChecked(settings.reply_target())
         self.autoSwitch.setChecked(settings.auto_analyze())
         self.redactSwitch.setChecked(settings.redact_sensitive())
+        self.qqMainSwitch.setChecked(settings.qq_main_window())
+        self.closeActionBox.setCurrentIndex(settings.CLOSE_ACTIONS.index(settings.close_action()))
+        self.switchNotifySwitch.setChecked(settings.notify_on_switch())
+        self.hotkeyBox.setCurrentIndex(settings.HOTKEY_PRESETS.index(settings.global_hotkey()))
+        self._sync_tray_menu()
         self._set_group(self.draft, settings.draft_provider(), settings.draft_model())
         self.baseEdit.setText(settings.draft_base_url())
         self.thinkingSwitch.setChecked(settings.thinking())
@@ -1692,6 +1976,8 @@ class Overlay:
                 group.modelBox.setFocus()
                 return
         try:
+            close_choice = settings.CLOSE_ACTIONS[max(0, self.closeActionBox.currentIndex())]
+            hotkey_choice = settings.HOTKEY_PRESETS[max(0, self.hotkeyBox.currentIndex())]
             settings.save(relationship, self.contextBox.currentIndex() + 3,
                           draft_provider_text=draft_provider,
                           llm_key_text=self.draft.keyEdit.text().strip() or None,
@@ -1702,13 +1988,21 @@ class Overlay:
                           redact_sensitive_on=self.redactSwitch.isChecked(),
                           style_text=self.styleEdit.text().strip(),
                           thinking_on=self.thinkingSwitch.isChecked(),
-                          check_update_on=self.updateSwitch.isChecked())
+                          check_update_on=self.updateSwitch.isChecked(),
+                          close_action_text=close_choice,
+                          notify_on_switch_on=self.switchNotifySwitch.isChecked(),
+                          qq_main_window_on=self.qqMainSwitch.isChecked(),
+                          global_hotkey_text=hotkey_choice)
         except Exception:
             self._settings_feedback("保存失败，请检查配置文件是否可写后重试。", error=True)
             return
         self._load_settings()
+        ok_hk, hk_err = self._apply_global_hotkey(settings.global_hotkey(), quiet=False)
         self._render_targets()  # 开关刚改过，回到首页时这一行该显该藏得重算一次
-        self._settings_feedback("设置已保存，将用于下一次回复。")
+        if ok_hk:
+            self._settings_feedback("设置已保存，将用于下一次回复。")
+        else:
+            self._settings_feedback(f"设置已保存，但{hk_err}", error=True)
         activity.log(
             "设置",
             f"模型设置已保存 · {self.draft.table[draft_provider].name} / "
@@ -1743,30 +2037,54 @@ class Overlay:
             return
         self.transition.play(self._enter_settings)
 
-    def open_onboarding(self):
-        from app.onboarding import OnboardingDialog
+    def _tour_steps(self):
+        ready = settings.has_key()
+        return [
+            TourStep("source", "选平台，开窗即录入",
+                     "先选「自动 / 微信 / QQ」。在微信或新版 QQ NT 主窗口点进好友即可读取对话。"
+                     "想看多天历史，点右侧放大镜搜索本地记录。",
+                     lambda: [self.capturePlatformBox, self.chatBox, self.searchToggleBtn]),
+            TourStep("goal", "调教关系与本轮目标",
+                     "点「调教画像」设定关系和 4 档攻略强度。把想法写进「本轮想怎么推进」，"
+                     "或点「+ 改草稿」把话说得更自然。",
+                     lambda: [self.autoPersonaBtn, self.togglePersonaBtn, self.coachToggleBtn, self.goalEdit]),
+            TourStep("generate", "一键读取并生成回复",
+                     "打开好友聊天窗后点这里，或在托盘中按默认快捷键 Alt+Q，"
+                     "读取当前屏幕对话，生成 3 条候选。挑一句改好，自己发出去。",
+                     lambda: [self.quickButton]),
+            TourStep("settings", "配置中心与窗口维护",
+                     "随时点「配置」调整 QQ 主窗识别、关窗隐藏到托盘、切窗提醒条和全局快捷键。"
+                     if ready else "点「配置」填入模型 API Key（默认 DeepSeek）即可开聊，"
+                     "也可以调整托盘、切窗提醒和快捷键。",
+                     lambda: [self.settingsButton, self._configPill],
+                     badge="✓ 模型密钥已就绪，无需重复填写" if ready else "尚缺模型 API Key",
+                     action_label="" if ready else "去填 Key",
+                     on_action=None if ready else self._tour_open_key),
+            TourStep("finish", "准备开聊，真诚最打动人",
+                     "AI 帮你看懂潜台词、稳住节奏，绝不替你自动发送。点「开始使用」，"
+                     "现在就去和 TA 好好聊聊吧！", lambda: []),
+        ]
 
-        if self._onboarding_dialog is not None and self._onboarding_dialog.isVisible():
-            self._onboarding_dialog.raise_()
-            self._onboarding_dialog.activateWindow()
+    def _tour_open_key(self):
+        def show_key():
+            self._enter_settings()
+            self.settingsPage.ensureWidgetVisible(self.draft.keyEdit)
+            self.draft.keyEdit.setFocus()
+
+        self.transition.play(show_key)
+
+    def open_onboarding(self):
+        self._tourTimer.stop()
+        if self._force_quit:
             return
-        dialog = OnboardingDialog(
-            self.win,
-            on_open_settings=self.open_settings,
-            has_key=settings.has_key(),
-            on_preferences_saved=self._on_onboarding_preferences,
-            on_wechat_connected=self._rescan_wechat_after_connect,
-            list_conversations=lambda platform, query: self.qqGroup.search_conversations(query, limit=80, platform=platform),
-            source_status=self._onboarding_source_status,
-            recheck_sources=self._onboarding_recheck_sources,
-            apply_session=self._apply_onboarding_session,
-        )
-        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
-        dialog.finished.connect(lambda _code: setattr(self, "_onboarding_dialog", None))
-        self._onboarding_dialog = dialog
-        dialog.show()
-        dialog.raise_()
-        dialog.activateWindow()
+        if self.transition.running:
+            self._tourTimer.start(60)
+        elif self.pages.currentWidget() != self.home:
+            self.transition.play(self._enter_home)
+            self._tourTimer.start(60)
+        else:
+            self.home.widget().layout().activate()
+            self._spotlightTour.start(0)
 
     def _onboarding_source_status(self):
         counts = {platform: sum(1 for row in self.qqGroup._meta_by_title.values()
@@ -1848,9 +2166,9 @@ class Overlay:
         """首次启动自动打开一次，返回是否打开了指引。"""
         from app.onboarding import is_seen
 
-        if is_seen():
+        if is_seen() or self._tourTimer.isActive() or self._spotlightTour.isVisible():
             return False
-        self.open_onboarding()
+        self._tourTimer.start(60)
         return True
 
     def _on_onboarding_preferences(self, muted: bool):
@@ -1887,7 +2205,205 @@ class Overlay:
     def start_archive_sync(self):
         self.qqGroup.start_background_sync()
 
+    def _tray_available(self) -> bool:
+        if (self.app.platformName() or "").lower() == "offscreen":
+            return False
+        return bool(self._tray is not None and QSystemTrayIcon.isSystemTrayAvailable())
+
+    def _setup_tray(self):
+        if (self.app.platformName() or "").lower() == "offscreen":
+            return
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon = self.win.windowIcon()
+        if icon.isNull():
+            icon = ui.make_icon("bolt", ui.ACCENT, 24)
+        tray = QSystemTrayIcon(icon, self.win)
+        tray.setToolTip("AI Help Chat · efHelpme")
+        menu = QMenu()
+        act_show = QAction("打开主界面", menu)
+        act_show.triggered.connect(self.show_and_raise)
+        act_gen = QAction("⚡ 读取当前聊天并生成", menu)
+        act_gen.triggered.connect(self._summon_and_generate)
+        act_notify = QAction("切换聊天时弹出提醒", menu)
+        act_notify.setCheckable(True)
+        act_notify.setChecked(settings.notify_on_switch())
+        act_notify.toggled.connect(self._toggle_switch_notify_from_tray)
+        act_cfg = QAction("配置中心", menu)
+        act_cfg.triggered.connect(self._open_settings_from_tray)
+        act_quit = QAction("彻底退出", menu)
+        act_quit.triggered.connect(self.quit_app)
+        menu.addAction(act_show)
+        menu.addAction(act_gen)
+        menu.addSeparator()
+        menu.addAction(act_notify)
+        menu.addAction(act_cfg)
+        menu.addSeparator()
+        menu.addAction(act_quit)
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.app.setQuitOnLastWindowClosed(False)
+        self._tray = tray
+        self._trayMenu = menu
+        self._trayNotifyAction = act_notify
+
+    def _sync_tray_menu(self):
+        if self._trayNotifyAction is not None:
+            prev = self._trayNotifyAction.blockSignals(True)
+            self._trayNotifyAction.setChecked(settings.notify_on_switch())
+            self._trayNotifyAction.blockSignals(prev)
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.show_and_raise()
+
+    def _toggle_switch_notify_from_tray(self, checked: bool):
+        try:
+            settings.save(notify_on_switch_on=bool(checked))
+        except Exception:
+            pass
+        self.switchNotifySwitch.blockSignals(True)
+        self.switchNotifySwitch.setChecked(bool(checked))
+        self.switchNotifySwitch.blockSignals(False)
+
+    def _open_settings_from_tray(self):
+        self.show_and_raise()
+        self.open_settings()
+
+    def _apply_global_hotkey(self, combo: str, *, quiet: bool = False) -> tuple[bool, str]:
+        ok, err = self._hotkey.register(combo)
+        if not ok and not quiet:
+            activity.log("快捷键", err, level="warning")
+        return ok, err
+
+    def _on_hotkey_triggered(self):
+        self._summon_and_generate()
+
+    def _summon_and_generate(self):
+        self.show_and_raise()
+        if self.pages.currentWidget() != self.home:
+            self._back_home()
+        if self.on_quick_analyze:
+            self.on_quick_analyze()
+
+    def show_and_raise(self):
+        if not self.win.isVisible():
+            self.win.show()
+        if self.win.isMinimized():
+            self.win.showNormal()
+        self.win.raise_()
+        self.win.activateWindow()
+
+    def _hide_to_tray(self):
+        self.win.hide()
+        if self._tray is not None and not self._trayHintShown:
+            self._trayHintShown = True
+            hk = settings.global_hotkey()
+            tip = f"已隐藏到系统托盘继续待命；按 {hk} 或点击托盘图标可随时呼出。" if hk else "已隐藏到系统托盘继续待命；点击托盘图标可随时呼出。"
+            try:
+                self._tray.showMessage("AI Help Chat · efHelpme", tip, QSystemTrayIcon.Information, 3200)
+            except Exception:
+                pass
+
+    def _finish_exit(self, event):
+        self._force_quit = True
+        self._tourTimer.stop()
+        self._spotlightTour.finish(mark_complete=False)
+        if self._switchToast is not None:
+            self._switchToast.hide()
+        if self._tray is not None:
+            self._tray.hide()
+        event.accept()
+        if not self.app.quitOnLastWindowClosed():
+            QTimer.singleShot(0, self.app.quit)
+
+    def _handle_close_request(self, event):
+        if self._force_quit or not self._tray_available():
+            self._finish_exit(event)
+            return
+        action = settings.close_action()
+        if action == "exit":
+            self._finish_exit(event)
+            return
+        if action == "tray":
+            event.ignore()
+            self._hide_to_tray()
+            return
+        dlg = _CloseConfirmDialog(
+            self.win,
+            icon_path=getattr(self, "_brandIconPath", ""),
+            hotkey_label=settings.global_hotkey(),
+        )
+        dlg.exec()
+        if dlg.choice == "tray":
+            if dlg.remember():
+                try:
+                    settings.save(close_action_text="tray")
+                    self.closeActionBox.setCurrentIndex(settings.CLOSE_ACTIONS.index("tray"))
+                except Exception:
+                    pass
+            event.ignore()
+            self._hide_to_tray()
+        elif dlg.choice == "exit":
+            if dlg.remember():
+                try:
+                    settings.save(close_action_text="exit")
+                    self.closeActionBox.setCurrentIndex(settings.CLOSE_ACTIONS.index("exit"))
+                except Exception:
+                    pass
+            self._finish_exit(event)
+        else:
+            event.ignore()
+
+    def quit_app(self):
+        self._force_quit = True
+        if self._switchToast is not None:
+            self._switchToast.hide()
+        self.win.close()
+        self.app.quit()
+
+    def notify_session_switch(self, title: str, subtitle: str = "已切换聊天对象"):
+        """后台维护或自动跟随时弹出不抢焦点的轻量切换提醒条（可在设置关闭）。"""
+        import time as _time
+        clean = str(title or "").strip()
+        if not clean or not settings.notify_on_switch():
+            return
+        now = _time.monotonic()
+        if self._lastSwitchNotice[0] == clean and now - self._lastSwitchNotice[1] < 4.0:
+            return
+        self._lastSwitchNotice = (clean, now)
+        if (self.app.platformName() or "").lower() == "offscreen":
+            return
+        if self._switchToast is None:
+            self._switchToast = _SwitchToast(
+                icon_path=getattr(self, "_brandIconPath", ""),
+                on_generate=self._summon_and_generate,
+                on_show=self.show_and_raise,
+                on_disable=self._disable_switch_notify,
+            )
+        self._switchToast.popup(clean, subtitle)
+
+    def _disable_switch_notify(self):
+        try:
+            settings.save(notify_on_switch_on=False)
+        except Exception:
+            pass
+        self.switchNotifySwitch.blockSignals(True)
+        self.switchNotifySwitch.setChecked(False)
+        self.switchNotifySwitch.blockSignals(False)
+        self._sync_tray_menu()
+        self.set_status("已关闭切换窗口提醒（可随时在「配置」重新开启）", "idle")
+
     def shutdown(self):
+        self._force_quit = True
+        self._tourTimer.stop()
+        self._spotlightTour.finish(mark_complete=False)
+        self._hotkey.unregister()
+        if self._switchToast is not None:
+            self._switchToast.hide()
+        if self._tray is not None:
+            self._tray.hide()
         self.qqGroup.shutdown()
 
     def auto_follow_enabled(self) -> bool:
@@ -1946,8 +2462,6 @@ class Overlay:
 
     def _on_catalog_updated(self, total: int):
         self._restore_onboarding_session()
-        if self._onboarding_dialog is not None and self._onboarding_dialog.isVisible():
-            self._onboarding_dialog._load_scope_options()
         self.catalogProgressBar.hide()
         if total > 0 and T("搜索缓存会话") == "搜索缓存会话":
             self.searchEdit.setPlaceholderText(f"搜索已缓存的 {total} 个微信/QQ会话（备注/昵称/拼音/群号）")
@@ -2177,6 +2691,26 @@ class Overlay:
         self.select_manual_chat(str(title), analyze_now=analyze_now)
         return True
 
+    def _focus_chat_window(self):
+        if self.on_focus_window:
+            self.on_focus_window()
+
+    def select_live_chat(self, title: str):
+        """用户主动聚焦聊天窗口时强制切到对应实时会话，并保持状态同步。"""
+        if not title:
+            return
+        self._chat = title
+        self._add_chat(title)
+        index = self.chatBox.findText(title)
+        if index >= 0:
+            self.chatBox.blockSignals(True)
+            self.chatBox.setCurrentIndex(index)
+            self.chatBox.blockSignals(False)
+        if title != self._shown:
+            self._switch_to(title)
+        else:
+            self._follow_text()
+
     def select_chat(self, title: str):
         if not title:
             return
@@ -2379,10 +2913,12 @@ class Overlay:
                 _, target = self.targets.get(shown, ([], None))
                 if target and not candidate.startswith(f"@{target}"):
                     candidate = f"@{target} " + candidate
-            self.app.clipboard().setText(candidate)
-            app_label = "微信" if is_wechat_archived(shown) else "QQ"
-            self.set_status(f"已复制回复，请在{app_label}确认联系人后粘贴，发送由你确认。", "success")
-            return
+            has_live = getattr(self, "has_live_window_for", None)
+            if not (callable(has_live) and has_live(shown)):
+                self.app.clipboard().setText(candidate)
+                app_label = "微信" if is_wechat_archived(shown) else "QQ"
+                self.set_status(f"已复制回复，请在{app_label}确认联系人后粘贴，发送由你确认。", "success")
+                return
         previous = getattr(self, "_last_fill", None)
         if previous and previous[:2] == (shown, candidate) and time.monotonic()-previous[2] < 1.2:
             self.set_status("刚刚已处理这条回复，请检查聊天输入框；未重复填入。", "idle")
@@ -2422,8 +2958,14 @@ class Overlay:
     def _copy(self, index):
         if self._busy or not self._current or index >= len(self.cands):
             return
-        self.app.clipboard().setText(self.cands[index])
-        self.set_status("回复已复制，可粘贴并修改。", "success")
+        candidate = self.cands[index]
+        shown = self._shown
+        if settings.reply_target() and self.atCheck.isChecked():
+            _, target = self.targets.get(shown, ([], None))
+            if target and not candidate.startswith(f"@{target}"):
+                candidate = f"@{target} " + candidate
+        self.app.clipboard().setText(candidate)
+        self.set_status("回复已复制，请确认联系人后粘贴发送。", "success")
 
     def _capture_toggled(self, on):
         """用户自己拨的开关：界面先改，再通知父进程去开/停采集。"""
