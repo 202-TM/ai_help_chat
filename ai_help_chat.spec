@@ -19,7 +19,7 @@ hiddenimports = [
     "core.fill_target", "app.uia_composer",
     "services.qq_chat_archive.scope",
     "core.engine", "core.draft", "core.fast_strategy", "core.questions",
-    "core.providers", "core.llm", "core.privacy",
+    "core.providers", "core.llm", "core.privacy", "core.dpapi",
     "core.personas",
 ]
 datas, binaries = [], []
