@@ -9,7 +9,7 @@ import re
 import time
 
 
-EDITOR_CLASSES = ('qq-msg-editor', 'mmui::ChatInputField', 'mmui::ChatInput',
+EDITOR_CLASSES = ('qq-msg-editor', 'mmui::ChatInputField',
                   'ChatInputField', 'RichEditComponent', 'ProseMirror', 'ExEditor')
 EDITOR_NAMES = {'输入', '输入消息', '输入消息...', '输入消息…', '消息输入框',
                 '聊天输入', '聊天输入框', 'Type a message', 'Message'}
@@ -20,8 +20,10 @@ def chat_name(value):
 
 
 def draft_text(value):
-    """QQ NT reports a lone newline for an empty ProseMirror composer."""
-    return '' if value in ('\n', '\r\n') else value
+    """QQ NT ProseMirror empty composers report a lone newline or single placeholder space."""
+    if value in ('\n', '\r\n', ' ', '\xa0', '\u200b', '\ufeff'):
+        return ''
+    return value
 
 
 def choose_editor(candidates, app_key, expected_chat):
@@ -50,7 +52,8 @@ def choose_editor(candidates, app_key, expected_chat):
         # the class marker, but have no clickable rectangle. Only the real
         # composer has geometry; a marker without a box is never an input target.
         if (known and boxed) or labelled or (app_key == 'synthetic' and item['type'] == 50004):
-            matches.append((2 if known else 1, item))
+            score = 3 if (known and boxed and item['type'] == 50004) else (2 if known else 1)
+            matches.append((score, item))
     if not matches:
         raise RuntimeError('未找到可识别的聊天输入控件；请打开目标对话并露出输入框，当前版本未开放控件时可手动粘贴')
     best = max(score for score, _ in matches)
@@ -106,8 +109,11 @@ class _Composer:
         if self.editor:
             edit_rect = self.editor.BoundingRectangle
             titles = self._find(30005, self.chat)  # NameProperty
-            titles = [c for c in titles if c.ControlType == 50020 and not c.IsOffscreen
-                      and c.BoundingRectangle.left >= edit_rect.left
+            if not titles and expected != self.chat:
+                titles = self._find(30005, expected)
+            titles = [c for c in titles if c.ControlType in (50000, 50020) and not c.IsOffscreen
+                      and chat_name(c.Name) == expected
+                      and c.BoundingRectangle.left >= edit_rect.left - 40
                       and c.BoundingRectangle.bottom <= edit_rect.top]
             if len(titles) == 1:
                 return
@@ -137,38 +143,48 @@ class _Composer:
     def locate(self):
         auto = self.auto
         # Query candidate metadata, not Value/Text, until one composer is selected.
-        # A custom composer (QQ NT's ProseMirror pane) is not exposed as Edit, so
-        # filter raw elements by control type or class marker before building controls.
+        # A custom composer (QQ NT's ProseMirror pane) is not exposed as Edit, and
+        # Chromium lazily builds its UIA tree ~150-400ms after foreground activation.
         markers = tuple(name.lower() for name in EDITOR_CLASSES)
-        elements = self.root.Element.FindAll(4, self.client.CreateTrueCondition())
         candidates = []
-        for i in range(elements.Length):
-            element = elements.GetElement(i)
-            try:
-                control_type = element.CurrentControlType
-                class_name = element.CurrentClassName or ''
-            except Exception:
-                continue
-            if control_type != 50004 and not any(marker in class_name.lower() for marker in markers):
-                continue
-            try:
-                control = auto.Control.CreateControlFromElement(element)
-                rect = control.BoundingRectangle
-                candidates.append(dict(control=control, type=control.ControlType, name=control.Name,
-                                       **{'class': control.ClassName}, enabled=control.IsEnabled,
-                                       password=control.IsPassword, offscreen=control.IsOffscreen,
-                                       rect=(rect.left, rect.top, rect.right, rect.bottom)))
-            except Exception:
-                # A virtualized list can replace elements while a chat updates.
-                continue
+        attempts = 5 if self.app_key == 'qq' else 2
+        for attempt in range(attempts):
+            elements = self.root.Element.FindAll(4, self.client.CreateTrueCondition())
+            candidates = []
+            for i in range(elements.Length):
+                element = elements.GetElement(i)
+                try:
+                    control_type = element.CurrentControlType
+                    class_name = element.CurrentClassName or ''
+                except Exception:
+                    continue
+                if control_type != 50004 and not any(marker in class_name.lower() for marker in markers):
+                    continue
+                try:
+                    control = auto.Control.CreateControlFromElement(element)
+                    rect = control.BoundingRectangle
+                    candidates.append(dict(control=control, type=control.ControlType, name=control.Name,
+                                           **{'class': control.ClassName}, enabled=control.IsEnabled,
+                                           password=control.IsPassword, offscreen=control.IsOffscreen,
+                                           rect=(rect.left, rect.top, rect.right, rect.bottom)))
+                except Exception:
+                    # A virtualized list can replace elements while a chat updates.
+                    continue
+            if candidates or attempt == attempts - 1:
+                break
+            time.sleep(.16)
         self.editor = choose_editor(candidates, self.app_key, self.chat)['control']
         self.runtime_id = tuple(self.editor.GetRuntimeId())
         self._verify()
         self.value = self.editor.GetPattern(auto.PatternId.ValuePattern)
         if self.value and self.value.IsReadOnly:
             raise RuntimeError('聊天输入控件为只读，已停止填入')
-        return {'text': self.read(), 'writable': bool(self.value),
-                'class': self.editor.ClassName}
+        cls_name = self.editor.ClassName or ''
+        # 微信 4.x (mmui::ChatInputField) 的 Qt ValuePattern.SetValue 可能不触发富文本发送态，
+        # 走聚焦 + Ctrl+V 粘贴并用 ValuePattern/TextPattern 读回核验最稳妥。
+        prefer_paste = 'mmui::chatinputfield' in cls_name.lower()
+        return {'text': self.read(), 'writable': bool(self.value) and not prefer_paste,
+                'class': cls_name}
 
     def read(self):
         self._verify()
@@ -184,7 +200,8 @@ class _Composer:
         condition = self.client.CreatePropertyCondition(30003, 50020)
         children = self.editor.Element.FindAll(4, condition)
         if children.Length:
-            return ''.join(children.GetElement(i).CurrentName for i in range(children.Length))
+            raw = ''.join(children.GetElement(i).CurrentName for i in range(children.Length))
+            return draft_text(raw)
         # No readable pattern/children is unknown, not proof of an empty draft.
         return None
 
@@ -202,6 +219,11 @@ class _Composer:
             # not the ProseMirror node. The Win32 foreground check plus the
             # post-paste text read-back is the reliable signal here.
             return self._foreground()
+        try:
+            if self.editor.HasKeyboardFocus and self._foreground():
+                return True
+        except Exception:
+            pass
         focused = self.auto.GetFocusedControl()
         return bool(focused and tuple(focused.GetRuntimeId()) == self.runtime_id)
 

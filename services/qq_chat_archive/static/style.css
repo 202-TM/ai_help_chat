@@ -79,12 +79,13 @@ h2 { font-size: 17px; font-weight: 900; scroll-margin-top: calc(var(--topbar-h) 
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
 .brand-mark {
   display: grid; place-items: center;
-  width: 36px; height: 36px; flex: none;
+  width: 38px; height: 38px; flex: none;
   border: 2px solid var(--pf-border);
-  background: var(--pf-primary); color: var(--pf-on-primary);
+  background: #faf2dd; color: var(--pf-on-primary);
   font-weight: 900; font-size: 16px;
   box-shadow: 2px 2px 0 var(--pf-border);
 }
+.brand-mark-img { display: block; object-fit: cover; padding: 2px; }
 .brand-text { min-width: 0; }
 .conn { color: var(--pf-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conn.online { color: var(--pf-positive); font-weight: 600; }

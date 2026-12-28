@@ -47,7 +47,28 @@ public final class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) { return true; }
         });
-        setContentView(web);
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xFFF3EDE2);
+        root.addView(web, new android.widget.FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.ime());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return android.view.WindowInsets.CONSUMED;
+            }
+            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+        if (android.os.Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+            int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            getWindow().getInsetsController().setSystemBarsAppearance(light, light);
+        }
         web.loadUrl("file:///android_asset/index.html");
     }
     @Override protected void onResume() {
@@ -93,6 +114,11 @@ public final class MainActivity extends Activity {
         try { startActivity(intent); }
         catch (Exception ignored) { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); }
     }
+    private void openAppDetails() {
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null));
+        try { startActivity(intent); }
+        catch (Exception ignored) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+    }
 
     private String bridgeLink() {
         return getPreferences(0).getString("bridgeLink", "");
@@ -135,16 +161,25 @@ public final class MainActivity extends Activity {
                         }
                         String activePeer = getPreferences(0).getString("activePeer", "");
                         try { activePeer = LocalStore.get(MainActivity.this).canonicalPeer(activePeer); } catch (Exception ignored) { }
+                        String previewPeer = data.optString("activePeer", "").trim();
+                        if (previewPeer.isEmpty()) previewPeer = activePeer;
+                        org.json.JSONArray activeContext = new org.json.JSONArray();
+                        if (!previewPeer.isEmpty()) {
+                            try { activeContext = LocalStore.get(MainActivity.this).recentMessages(previewPeer, 6); } catch (Exception ignored) { }
+                        }
                         UpdateChecker.checkAsync(appVersionName(), false);
                         return new JSONObject().put("ok", true).put("peers", LocalStore.get(MainActivity.this).peers())
                             .put("model", model).put("transfer", LanClient.state()).put("update", UpdateChecker.state(appVersionName()))
                             .put("hasKey", hasKey).put("granted", granted).put("connected", ChatNotificationService.connected)
+                            .put("captureHint", ChatNotificationService.captureHintFor(previewPeer))
                             .put("qqInstalled", installed("com.tencent.mobileqq")).put("wechatInstalled", installed("com.tencent.mm"))
                             .put("bridgeLink", getPreferences(0).getString("bridgeLink", ""))
                             .put("bridgeAuto", getPreferences(0).getBoolean("bridgeAuto", true))
                             .put("guideSeen", getPreferences(0).getBoolean("guideSeen", false))
                             .put("setupComplete", getPreferences(0).getBoolean("setupComplete", false))
                             .put("activePeer", activePeer)
+                            .put("previewPeer", previewPeer)
+                            .put("activeContext", activeContext)
                             .put("soundMuted", getPreferences(0).getBoolean("soundMuted", false))
                             .put("draft", SetupState.draft(MainActivity.this)).toString();
                     }
@@ -197,7 +232,45 @@ public final class MainActivity extends Activity {
                         DraftEngine.schedule(MainActivity.this, peerId, true);
                         break;
                     }
+                    case "selectPeer": {
+                        String id = data.optString("id", "").trim();
+                        if (id.isEmpty()) {
+                            getPreferences(0).edit().putString("activePeer", "").commit();
+                            return new JSONObject().put("ok", true).put("count", 0).toString();
+                        }
+                        LocalStore store = LocalStore.get(MainActivity.this);
+                        long before = store.messageCount(id);
+                        store.ensureSession(id, data.optString("source", "all"));
+                        getPreferences(0).edit().putString("activePeer", id).commit();
+                        ChatNotificationService.refreshActiveNow();
+                        long after = store.messageCount(id);
+                        return new JSONObject().put("ok", true).put("count", after).put("added", Math.max(0, after - before)).toString();
+                    }
+                    case "refreshContext": {
+                        String id = data.optString("id", "").trim();
+                        if (!notificationGranted()) throw new IllegalArgumentException("尚未开启通知读取权限，请先点上方「去授权通知」");
+                        if (!ChatNotificationService.connected) {
+                            lastRebindAttempt = System.currentTimeMillis();
+                            NotificationListenerService.requestRebind(new ComponentName(MainActivity.this, ChatNotificationService.class));
+                            return new JSONObject().put("ok", true).put("connected", false).put("count", 0).put("added", 0).toString();
+                        }
+                        LocalStore store = LocalStore.get(MainActivity.this);
+                        long before = id.isEmpty() ? 0 : store.messageCount(id);
+                        if (!id.isEmpty() && !id.startsWith("import:")) store.ensureSession(id, data.optString("source", "all"));
+                        ChatNotificationService.refreshActiveNow();
+                        long after = id.isEmpty() ? 0 : store.messageCount(id);
+                        return new JSONObject().put("ok", true).put("connected", true)
+                            .put("count", after).put("added", Math.max(0, after - before))
+                            .put("captureHint", ChatNotificationService.captureHintFor(id)).toString();
+                    }
+                    case "manualContext": {
+                        String id = data.getString("id");
+                        int added = LocalStore.get(MainActivity.this).appendManualContext(id, data.optString("text", ""));
+                        getPreferences(0).edit().putString("activePeer", id).commit();
+                        return new JSONObject().put("ok", true).put("added", added).toString();
+                    }
                     case "permission": runOnUiThread(MainActivity.this::openNotificationSettings); break;
+                    case "appDetails": runOnUiThread(MainActivity.this::openAppDetails); break;
                     case "rebind":
                         lastRebindAttempt = System.currentTimeMillis();
                         NotificationListenerService.requestRebind(new ComponentName(MainActivity.this, ChatNotificationService.class));

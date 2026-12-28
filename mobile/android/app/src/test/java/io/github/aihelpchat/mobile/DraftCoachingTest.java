@@ -39,4 +39,13 @@ public class DraftCoachingTest {
         assertEquals(2, parsedPlain.getJSONArray("candidates").length());
         assertEquals(0, parsedPlain.getJSONObject("coaching").length());
     }
+
+    @Test
+    public void injectsPursuitLevelHintIntoUserPrompt() {
+        String plain = DraftCoaching.buildUserPrompt("温和自然", "", "朋友", "", "", 0, "对方: 在干嘛\n");
+        assertFalse(plain.contains("攻略强度"));
+
+        String max = DraftCoaching.buildUserPrompt("温和自然", "", "朋友", "", "", 3, "对方: 在干嘛\n");
+        assertTrue(max.contains("攻略强度：最高"));
+    }
 }

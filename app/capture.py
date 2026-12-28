@@ -13,7 +13,7 @@ from app import chatapps
 u32 = ctypes.windll.user32
 
 
-def _pick_chat_window(found):
+def _pick_chat_window(found, *, allow_qq_main=False):
     for app in chatapps.APPS.values():
         mine = [f for f in found if f[3] is app]
         if not mine:
@@ -24,7 +24,8 @@ def _pick_chat_window(found):
                 return hit[0], app
         rooms = [f for f in mine if f[1] not in app.skip_titles]
         if not rooms:
-            if not app.allow_main_fallback:
+            fallback = app.allow_main_fallback or (allow_qq_main and app is chatapps.QQ)
+            if not fallback:
                 continue
             rooms = mine
         best = max(rooms, key=lambda f: f[2])
@@ -32,12 +33,23 @@ def _pick_chat_window(found):
     return None
 
 
-def find_chat_hwnd(want=None):
+def _allow_qq_main(override):
+    if override is not None:
+        return bool(override)
+    try:
+        from app import settings
+        return bool(settings.qq_main_window())
+    except Exception:
+        return True
+
+
+def find_chat_hwnd(want=None, *, allow_qq_main=None):
     """枚举可见顶层窗口，按进程名认出聊天软件，返回 (hwnd, ChatApp)。
     微信：同进程还有工具窗和看图窗，面积可能更大，所以按标题挑主窗口。
     KakaoTalk：一个对话一个窗口，主列表窗（标题「카카오톡」）不是目标，挑剩下最大的那个。
-    QQ：主列表窗（标题「QQ」）不是目标；会话在独立窗口里，只接受独立会话窗。
+    QQ：优先独立会话窗；开启 allow_qq_main（默认开）时也支持新版 QQ NT 主窗口。
     want=某个 ChatApp 时只找它，None 时先到先得（两个都开着就按 APPS 顺序）。"""
+    qq_main = _allow_qq_main(allow_qq_main)
     k32 = ctypes.windll.kernel32
     found = []
 
@@ -71,17 +83,17 @@ def find_chat_hwnd(want=None):
         if want is chatapps.WECHAT:
             raise RuntimeError("未检测到微信窗口，请先打开微信或切换为自动/QQ")
         if want is chatapps.QQ:
-            raise RuntimeError("QQ 会话窗口没开：双击联系人/群打开独立聊天窗口后再试")
+            raise RuntimeError("未检测到 QQ 窗口，请先打开 QQ（或开启「直接识别 QQ 主窗口」）")
         raise RuntimeError("没找到聊天窗口，开着吗？")
-    picked = _pick_chat_window(found)
+    picked = _pick_chat_window(found, allow_qq_main=qq_main)
     if picked:
         return picked
     if any(f[3] is chatapps.QQ for f in found):
-        raise RuntimeError("QQ 会话窗口没开：双击联系人/群打开独立聊天窗口后再试")
+        raise RuntimeError("QQ 会话窗口没开：双击联系人/群打开独立聊天窗口，或在配置中开启「允许直接识别 QQ 主窗口」")
     raise RuntimeError("没找到聊天窗口，开着吗？")
 
 
-def _chat_app_for_hwnd(hwnd):
+def _chat_app_for_hwnd(hwnd, *, allow_qq_main=None):
     if not hwnd or not u32.IsWindow(hwnd) or not u32.IsWindowVisible(hwnd):
         return None, ""
     k32 = ctypes.windll.kernel32
@@ -104,17 +116,19 @@ def _chat_app_for_hwnd(hwnd):
     tbuf = ctypes.create_unicode_buffer(256)
     u32.GetWindowTextW(hwnd, tbuf, 256)
     title = tbuf.value.strip()
-    if title in app.skip_titles and not app.allow_main_fallback:
+    fallback = app.allow_main_fallback or (_allow_qq_main(allow_qq_main) and app is chatapps.QQ)
+    if title in app.skip_titles and not fallback:
         return None, ""
     return app, title
 
 
-def find_active_chat_hwnd(preferred_hwnd=None, *, want=None, exclude_hwnd=None):
+def find_active_chat_hwnd(preferred_hwnd=None, *, want=None, exclude_hwnd=None, allow_qq_main=None):
     """助手获焦后，沿 Z-order 找刚才使用的聊天窗；固定平台对所有候选生效。"""
     def candidate(hwnd):
         if not hwnd or hwnd == exclude_hwnd:
             return None
-        app, _ = _chat_app_for_hwnd(hwnd)
+        app, _ = (_chat_app_for_hwnd(hwnd) if allow_qq_main is None
+                  else _chat_app_for_hwnd(hwnd, allow_qq_main=allow_qq_main))
         if app is not None and (want is None or app is want):
             return int(hwnd), app
         return None
@@ -134,10 +148,36 @@ def find_active_chat_hwnd(preferred_hwnd=None, *, want=None, exclude_hwnd=None):
     hit = hit or candidate(preferred_hwnd)
     if hit:
         return hit
-    hwnd, app = find_chat_hwnd(want=want)
+    hwnd, app = (find_chat_hwnd(want=want) if allow_qq_main is None
+                 else find_chat_hwnd(want=want, allow_qq_main=allow_qq_main))
     if hwnd == exclude_hwnd or (want is not None and app is not want):
         raise RuntimeError("未找到所选平台的聊天窗口，请确认窗口已打开")
     return hwnd, app
+
+
+def find_chat_hwnd_by_title(expected_title, *, want=None, exclude_hwnd=None):
+    """按精确会话名查找当前已打开的实时微信/QQ 聊天窗（用于一键填入与聚焦精确匹配）。"""
+    from app.uia_chat_reader import strip_group_count
+
+    target = strip_group_count(expected_title)
+    if not target:
+        return None
+    hits = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        if hwnd == exclude_hwnd or not u32.IsWindowVisible(hwnd):
+            return True
+        app, title = _chat_app_for_hwnd(hwnd, allow_qq_main=True)
+        if app is not None and (want is None or app is want):
+            if strip_group_count(title) == target:
+                hits.append((int(hwnd), app, title))
+        return True
+
+    u32.EnumWindows(visit, 0)
+    if hits:
+        return hits[0]
+    return None
 
 
 class _BITMAPINFOHEADER(ctypes.Structure):

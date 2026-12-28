@@ -60,7 +60,8 @@ final class DraftEngine {
             String draft = scope.optString("draft", "").trim();
             String system = DraftCoaching.buildSystemPrompt(!goal.isEmpty() || !draft.isEmpty());
             String user = DraftCoaching.buildUserPrompt(Personality.instruction(context, scope.optString("persona")),
-                scope.optString("style"), scope.optString("relation"), goal, draft, transcript.toString());
+                scope.optString("style"), scope.optString("relation"), goal, draft,
+                scope.optInt("pursuitLevel", 0), transcript.toString());
             if (config.optBoolean("redact", true)) {
                 java.util.Set<String> names=new java.util.LinkedHashSet<>();
                 for(int i=0;i<rows.length();i++){String name=rows.getJSONObject(i).optString("sender");if(name.length()>=2&&!name.equals("对方"))names.add(name);}

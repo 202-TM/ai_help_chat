@@ -35,16 +35,49 @@ def _engine(app: ChatApp = DEFAULT):
     return _ENGINES[want]
 
 
+_CAPTION_ICON_GLYPHS = frozenset({
+    "口", "□", "▢", "■", "×", "✕", "✖", "x", "X",
+    "-", "—", "–", "_", "一", "·", "...", "…", "|", "○", "o", "O",
+})
+
+
 def read_title(header, app: ChatApp = DEFAULT):
-    """面板头部那一条截图 → 会话名（numpy RGB）。取最靠上的一行，同一行里取最左的
-    （右边是图标按钮，OCR 不出字；下面那行是公告）。群聊的成员数「(422)」去掉，只留名字当 key。
+    """面板头部那一条截图 → 会话名（numpy RGB）。
+    排除右侧窗口控制按钮（最小化 —、最大化 □ 易被 OCR 误识成「口」、关闭 ×）与右侧工具图标，
+    在左侧标题区取最靠上的一行、同一行里最左的文本；群聊成员数「(422)」去掉。
     认不出返回 ""。一次约 60ms，所以调用方只在头部像素变了时才问。"""
     res, _ = _engine(app)(header, use_cls=False)
     if not res:
         return ""
-    first = min(res, key=lambda r: r[0][0][1])
-    row = first[0][0][1] + (first[0][2][1] - first[0][0][1])  # 框底：顶在这之上的算同一行
-    text = min((r for r in res if r[0][0][1] < row), key=lambda r: r[0][0][0])[1]
+    H, W = header.shape[:2]
+    candidates = []
+    for item in res:
+        box, raw_text = item[0], item[1]
+        cleaned = (raw_text or "").strip()
+        if not cleaned:
+            continue
+        x0 = min(p[0] for p in box)
+        x1 = max(p[0] for p in box)
+        y0 = min(p[1] for p in box)
+        y1 = max(p[1] for p in box)
+        # 右侧 40% 属于窗口控制按钮（— □ ×）与通话/更多图标，绝不是会话名
+        if W > 0 and x0 >= 0.60 * W:
+            continue
+        # 顶栏上沿（y1 <= 0.42*H）且偏中右位置的单字符几何噪声也排除
+        if H > 0 and W > 0 and x0 >= 0.42 * W and y1 <= 0.45 * H:
+            continue
+        # 偶发把极顶部的控制按钮/分割符误识为单字符噪声（如「口」「一」「×」）
+        if H > 0 and cleaned in _CAPTION_ICON_GLYPHS and y0 < 0.25 * H and (x1 - x0) <= max(28, 0.08 * W):
+            continue
+        candidates.append(item)
+    if not candidates:
+        return ""
+    first = min(candidates, key=lambda r: min(p[1] for p in r[0]))
+    top_y = min(p[1] for p in first[0])
+    bot_y = max(p[1] for p in first[0])
+    row = top_y + max(1.0, bot_y - top_y)  # 框底：顶在这之上的算同一行
+    same_row = [r for r in candidates if min(p[1] for p in r[0]) < row]
+    text = min(same_row, key=lambda r: min(p[0] for p in r[0]))[1]
     return re.sub(r"\s*[（(]\d+[)）]\s*$", "", text.strip())
 
 
@@ -115,7 +148,7 @@ class Reader:
     def __init__(self, app: ChatApp = DEFAULT, *, geometry_side=False):
         self.app = app
         self.geometry_side = geometry_side
-        self.ocr = _engine(app)
+        self.ocr = None  # 惰性初始化：走 UIA 直读时不加载 OCR 引擎，节省启动时间与内存
         self.lh = None  # 正常气泡字高，头一帧定
         self.seen = []  # [(who, name, text)]，累计，封顶 500
         self.last_boxes = []  # 调试视图用：[(x0,y0,x1,y1,kind,text)]，消息区裁剪坐标
@@ -124,6 +157,8 @@ class Reader:
     def read(self, chat, pane_bg):
         """→ [(who, name, text, y)]，同一气泡的多行已合并。who ∈ me/her；name 群聊里是发言人，单聊 None。
         顺带把每个框的分类记进 self.last_boxes（调试视图画框用，几十个 tuple，不开也不亏）。"""
+        if self.ocr is None:
+            self.ocr = _engine(self.app)
         skip = self.app.trim_top(chat)   # 群聊置顶公告等：不是消息，整块跳过
         if skip:
             chat = chat[skip:]

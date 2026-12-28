@@ -193,6 +193,35 @@ def auto_analyze() -> bool:
     return bool(_read("auto_analyze", False))
 
 
+CLOSE_ACTIONS = ("ask", "tray", "exit")
+HOTKEY_PRESETS = ("Alt+Q", "Ctrl+Shift+R", "Ctrl+Alt+A", "")
+
+
+def close_action() -> str:
+    """点击关闭主窗时的行为：ask=弹窗询问 / tray=最小化到托盘后台维护 / exit=直接退出。"""
+    v = str(_read("close_action") or "ask").strip().lower()
+    return v if v in CLOSE_ACTIONS else "ask"
+
+
+def notify_on_switch() -> bool:
+    """后台维护窗口或自动跟随切换到新会话时，是否弹出轻量切换提醒条（默认开）。"""
+    return bool(_read("notify_on_switch", True))
+
+
+def qq_main_window() -> bool:
+    """是否允许直接识别新版 QQ NT 主窗口里的聊天区（默认开，无需单独弹出好友小窗）。"""
+    return bool(_read("qq_main_window", True))
+
+
+def global_hotkey() -> str:
+    """全局一键召唤快捷键；空字符串表示关闭。"""
+    v = _read("global_hotkey", "Alt+Q")
+    if v is None:
+        return "Alt+Q"
+    s = str(v).strip()
+    return s if s in HOTKEY_PRESETS else "Alt+Q"
+
+
 def session_auto(profile_key: str | None) -> bool:
     row = (_read("session_reply", {}) or {}).get(profile_key or "", {})
     mode = row.get("mode", "inherit")
@@ -680,7 +709,9 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
          style_text: str | None = None, thinking_on: bool | None = None,
          check_update_on: bool | None = None, debug_view_on: bool | None = None,
          lang_text: str | None = None, key_owner_text: str | None = None,
-         default_persona_text: str | None = None, range_days_n: int | None = None) -> None:
+         default_persona_text: str | None = None, range_days_n: int | None = None,
+         close_action_text: str | None = None, notify_on_switch_on: bool | None = None,
+         qq_main_window_on: bool | None = None, global_hotkey_text: str | None = None) -> None:
     """每个参数为空/None = 保留当前值。key 写进程环境 + HKCU\\Environment，不写任何文件。"""
     with _file_lock():
         draft = draft_provider_text if draft_provider_text in DRAFT_PROVIDERS else draft_provider()
@@ -723,6 +754,12 @@ def save(relationship_text: str | None = None, context_n: int | None = None, *,
                                 else personas.normalize(default_persona_text)),
             "range_days": (range_days() if range_days_n is None
                            else max(1, min(3650, int(range_days_n)))),
+            "close_action": (close_action_text if close_action_text in CLOSE_ACTIONS
+                             else close_action() if close_action_text is None else "ask"),
+            "notify_on_switch": flag(notify_on_switch_on, notify_on_switch),
+            "qq_main_window": flag(qq_main_window_on, qq_main_window),
+            "global_hotkey": (global_hotkey_text if global_hotkey_text in HOTKEY_PRESETS
+                              else global_hotkey() if global_hotkey_text is None else "Alt+Q"),
             "app_profiles": existing_profiles if isinstance(existing_profiles, dict) else {},
         }
         lang = _read("lang") if lang_text is None else lang_text.strip().lower()

@@ -1,222 +1,111 @@
-# AI Help Chat（efHelpme · 本地 AI 聊天回复助手）
+<p align="center">
+  <img src="https://raw.githubusercontent.com/202-TM/ai_help_chat/main/docs/assets/readme-mark.svg" width="88" height="88" alt="AI Help Chat · efHelpme" />
+</p>
 
-> 本地隐私优先的 **Windows + Android 双端 AI 聊天回复助手**（面向 QQ / 微信）：只读取你显式选中的单一会话，支持**本轮聊天目的与话术改写/对话引导**、**PC UIA 控件安全填入**、**手机端电脑历史直连 + 非免打扰增量增长**与**双端内置更新机制**。候选仅供确认，**绝不自动发送任何消息**。
+# AI Help Chat · efHelpme
 
-- **最新稳定版**：[v0.2.0 Release](https://github.com/202-TM/ai_help_chat/releases/latest)（Windows 安装版 `setup.exe` / 便携版 `pc-win64.zip` / Android 独立版 `android.apk` / `SHA256SUMS.txt`）
-- **核心文档**：[首次配置](docs/FIRST_RUN.md) · [跨端能力对照](docs/CLIENT_PARITY.md) · [实时接入](docs/REALTIME_ASSISTANT.md) · [PC UIA 填入说明](docs/FILL_FIX.md) · [Android 归并回填与增量增长](docs/ANDROID_BACKFILL.md) · [v0.2.0 更新说明](docs/RELEASE_0.2.0.md)
-- **本机记录查询技能**：要在 Codex / Agent 中按会话、日期和关键词只读查询本机 QQ 或微信记录，可使用仓库自带的 [ai-help-chat-query 技能](.agents/skills/ai-help-chat-query/SKILL.md)。
+<p align="center">
+  <a href="https://github.com/202-TM/ai_help_chat/releases/latest"><img alt="Release v0.3.0" src="https://img.shields.io/badge/version-v0.3.0-18745a" /></a>
+  <a href="https://github.com/202-TM/ai_help_chat/releases/latest"><img alt="Platform Windows & Android" src="https://img.shields.io/badge/platform-Windows%20%7C%20Android-1f6f8b" /></a>
+  <a href="https://github.com/202-TM/ai_help_chat/stargazers"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/202-TM/ai_help_chat?color=18745a" /></a>
+  <a href="LICENSE"><img alt="License MIT" src="https://img.shields.io/badge/license-MIT-18745a" /></a>
+  <a href="https://github.com/202-TM/ai_help_chat/actions/workflows/ci.yml"><img alt="CI Status" src="https://github.com/202-TM/ai_help_chat/actions/workflows/ci.yml/badge.svg" /></a>
+</p>
 
-### v0.2.0 核心特性一览
+**AI Help Chat（efHelpme）** 是一款面向 **微信与 QQ** 的开源本地隐私优先 AI 聊天养成与回复助手，提供 **Windows 桌面端（PySide6）** 与 **独立 Android 客户端**。打开好友对话即可按需读取单会话上下文，结合 8 种表达人格、4 档攻略强度、本轮聊天目标与草稿润色生成贴合你口吻的候选回复；**两端统一「一键复制 → 自行确认发送」，绝不自动发消息，不申请无障碍权限**。
 
-- **用户级目的与话术引导（双端）**：除纯 AI 辅助对话外，支持随时输入「本轮聊天目的」与「想发的话术原稿」，在发送前本地脱敏后，一次性产出围绕目的/润色改写的 3 条候选、**话术改进要点**与**下一步对话引导建议**。
-- **PC UIA 控件安全填入**：独立子进程按语义定位聊天输入控件（带超时与回收），优先 `ValuePattern.SetValue`，不支持时控件聚焦粘贴并读回确认，保留已有草稿、防重复与防错联系人；已实机验证 QQ NT 独立窗口，微信 4.x 硬件渲染层安全提示手动粘贴。
-- **Android 独立 App + 电脑历史直连非免打扰增量增长**：独立运行的 Android 原生应用，支持通知会话归并与上下文回填；点击「载入电脑当前对话」经局域网 AES-GCM 加密导入历史并自动开启增量监听，用户在 QQ/微信关闭该联系人「消息免打扰」后，新消息持续续写进同一份历史记录。
-- **双端应用内更新机制**：PC 端默认对接官方 GitHub Release API，支持手动检查与 **SHA-256 强制校验**下载安装器；Android 端支持启动静默检查、顶部更新横幅与设置页手动检查，一键跳转受信任 GitHub 链接下载覆盖升级。
-- **模型与隐私底座**：统一 OpenAI / Anthropic 兼容接口（内置 DeepSeek、Kimi、智谱 GLM、通义千问、硅基流动等预设）；8 种会话级对话人格；默认发送前本地脱敏（手机号/邮箱/证件/群昵称）；绝不自动发送、不碰转账/红包。
+<p align="center">
+  <strong><a href="https://github.com/202-TM/ai_help_chat/releases/latest">下载 v0.3.0 双端安装包</a></strong>
+  · <a href="使用教程.md">用户使用与感情养成指南</a>
+  · <a href="docs/FIRST_RUN.md">首次安装与配置</a>
+  · <a href="https://github.com/202-TM/ai_help_chat/issues/new/choose">提交脱敏反馈</a>
+</p>
 
-以下为底层架构与详细功能说明：
+> 安全与隐私承诺：单会话只读处理、默认关闭自动扣费、默认开启发送前敏感信息脱敏、绝不自动点击发送，也不操作转账与红包。完整说明见 [用户使用与感情养成指南](使用教程.md) 与 [首次安装与配置](docs/FIRST_RUN.md)。
 
-- 移除 OpenRouter 接入，判断和起草都不再依赖 OpenRouter。
-- 起草层统一为两种 **API 类型**：`openai`（OpenAI Chat Completions 兼容）和 `anthropic`（Anthropic Messages 兼容）。
-- 内置国产 OpenAI 兼容预设：DeepSeek、Moonshot/Kimi、智谱 GLM、通义千问、硅基流动、阶跃星辰、百川智能。
-- 判断和起草共用**同一把起草 Key**，不再需要第二套判断服务。
-- 修复切换来源后继续沿用旧密钥、旧模型或旧 Base URL 的问题。
-- 增加发送前的本地规则脱敏，并保留设置开关。
-- 新增 **微信 4.x (`Moect`) + QQ (`services/qq_chat_archive`) 双端本地数据库实时接入**：免屏幕截图即可零 API 成本缓存全量会话目录、支持备注/昵称/拼音/群号毫秒级检索、支持引用链 `[回复 某某「原句」]` 与群截图文字识别。
-- 新增 **单次统一三路场景分流引擎 (`core/fast_strategy.py`)**：将多人聊天群、日常一对一私聊（默认非恋爱攻略）与显式恋爱/暧昧模式彻底分流，单次调用约 2–4 秒生成策略判断与 3 条候选；默认关闭每条新消息自动调 API 以保护额度。
-- 新增 **主界面在线人设栏与数据库历史「AI 概括关系」**：可直接在主界面为当前联系人/群聊设定关系与常用口吻，或一键跨早/中/近期抽样本地数据库历史记录自动归纳双方真实关系与说话习惯。
-- 新增 **8 种会话级对话人格**：自然本音、温和共情、幽默吐槽、专业简洁、严谨分析、耐心导师、恋爱暧昧、正式得体。人格只控制语气和表达，不改变关系事实、安全规则、候选数量或输出结构；每个会话独立保存。
-- 新增 **PC / 手机双端操作指引**：首次启动自动显示一次，覆盖 DeepSeek Key、回复风格、默认人格、关系背景、界面语言、音效、上下文条数、默认拉取天数、联系人/群与日期范围、生成流程和手机访问；PC 端可直接在指引里保存 Key 和偏好，之后可从标题栏问号或设置页重新打开。
-- 界面重构为 **抽象漫画分镜（Folded Directional Manga Zine）+ 四场景配色体系**，并以「聊天养成」为核心极简收口：彻底移除 GPL 强传染的 `PySide6-Fluent-Widgets`，桌面端基于 100% 纯 `PySide6` 自研折角气泡、折面卡片、阶梯折带标题、斜切/冲刺箭头五类语义按钮、漫画网点与斜切背景；顶栏压缩为单一「配置」中心，首屏聚焦 **自动 / 微信 / QQ 实时平台切换**、关系画像与 **4 档攻略强度**、即时读取当前静止聊天窗生成回复与话术草稿润色；Web 归档端与 Android 端同步接入像素级动态折角控制器（`folded-frame.js`）、16×10 像素网格切屏与 `CARD_HOVER` 轻触音效；提供「纸上阅读（默认）/ 效率工具 / 暗色创作 / 创意漫志」4 套场景色盘一键切换。
-- 新增 **运行过程面板**：标题栏下方常驻“当前步骤”实时状态条，标题栏「运行过程」可展开完整步骤，显示会话列表载入、按日期拉取、模型请求、归档服务进程和失败原因；只记录步骤与数量，不记录消息正文、图片内容或密钥，可一键复制诊断信息。
-- 归档页面改为 **移动优先 Web UI**：手机/平板可浏览会话、搜索文字、查看图片，也能在「助手」页配置 Key、选择会话与日期、选择人格并生成 3 条候选；桌面自动变成双栏，局域网访问默认关闭，按需在归档配置里开启。
+### 界面与视觉预览
 
-## 功能
+<p align="center">
+  <img src="https://raw.githubusercontent.com/202-TM/ai_help_chat/main/docs/assets/social-preview.png" width="820" alt="AI Help Chat · efHelpme 产品概览：微信与 QQ 双端 AI 聊天养成与高情商回复助手（Windows + Android）" />
+</p>
 
-- **先判断再起草**：先判断对方真实意图、危险程度、该采取的动作，再生成 3 条候选。
-- **多平台采集**：Windows 用窗口截图 + RapidOCR；支持微信 PC 主窗口、QQNT 独立会话窗和 KakaoTalk，其他聊天窗口可在 `app/chatapps.py` 里适配。
-- **本地 OCR**：截图只在内存中，不写磁盘、不上传；只有对话文本会发给你配置的模型接口。
-- **手动发送**：只把候选填入输入框，不按回车、不点发送，不碰转账/红包。
-- **归档会话复制回复**：微信/QQ 数据库会话的候选按钮为“复制”。目前没有可靠的联系人与输入框绑定，不会按主窗口名称猜测填入位置；请确认联系人后粘贴。屏幕采集模式仍使用已绑定窗口的填入链路。
-- **跨端范围隔离**：电脑读取记录时携带自身起止时间，服务端按当前选择与请求范围的交集读取。共享人格按平台、账号、会话类型和对象完整匹配；旧版未记录账号的共享设定需在手机助手页重新保存一次。
-- **发送前脱敏**：默认在调用模型前替换手机号、邮箱、身份证、银行卡和群昵称。
-- **自定义 API**：任何 OpenAI 兼容或 Anthropic 兼容服务都能填 Base URL、模型 id 和密钥接入。
-- **来源切换安全**：切换来源或自定义 Base URL 后旧密钥不再被误用；模型和地址会按新范围重置。
+<a id="highlights"></a>
 
-## 快速开始
+## 核心亮点
 
-### 1. 准备密钥
+| 使用场景 | 提供的能力与设计 |
+| :--- | :--- |
+| PC 微信 4.x / QQ 实时开窗 | 微信 4.x 优先通过 Windows UIA 仅读取当前打开的单个聊天窗口（约 180ms，零大文件扫描），QQ 支持直接识别主窗口与独立窗，顶部支持「自动 / 微信 / QQ」持久化切换与一键聚焦聊天窗。 |
+| Android 手机独立使用 | 手机无需连电脑即可独立运行：首次选中通知会话自动开启监听并回填状态栏上下文，支持手动贴入上下文与 Android 13–16 受限设置引导，不申请无障碍服务权限。 |
+| 关系养成与话术打磨 | 按联系人独立保存关系画像，内置 8 种表达人格 + 4 档私聊攻略强度（群聊自动禁用攻略），支持「本轮聊天目的」与「原话草稿润色改写」，PC 端支持一键「AI 读懂关系」。 |
+| 沉浸式 UI 与新手引导 | PC / Android / Web 归档三端统一抽象漫画分镜设计，内置纸上阅读、效率工具、暗色创作、创意漫志 4 套主题、应用内五步聚光灯遮罩新手引导与系统托盘常驻。 |
+| 跨设备安全同步与更新 | 支持局域网 AES-GCM 端到端加密共享单会话快照（不含模型密钥与图片）；PC 与 Android 均内置官方 Release 更新检查，PC 端强制校验 `SHA256SUMS.txt` 后拉起安装。 |
 
-只需要一把起草密钥：
+<a id="start"></a>
 
-- 默认 DeepSeek：[platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys)
-- 其他国产来源：在对应控制台创建 OpenAI 兼容 API Key
-- Anthropic 兼容：Claude 或兼容网关的 Key
+## 快速上手
 
-### 2. 启动
+推荐直接从 [GitHub Releases](https://github.com/202-TM/ai_help_chat/releases/latest) 下载 `ai_help_chat-0.3.0-setup.exe`（Windows 安装版）、`ai_help_chat-0.3.0-pc-win64.zip`（便携版）或 `ai_help_chat-0.3.0-android.apk`（Android 9+）。如需从源码运行与测试（Windows Python 3.11）：
 
-下载 Release 的 zip，解压后运行 `ai_help_chat.exe`；或从源码运行：
-
-```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python main.py
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+# 运行测试与打包 Windows 便携版
+.\.venv\Scripts\python.exe -m pytest -q tests
+.\build.bat
+# 本地构建与测试 Android APK（需 Gradle 8.14.3 / JDK 17 / Android SDK）
+.\mobile\android\build-local.ps1
 ```
-
-首次启动会先显示操作指引，按提示进入设置页：
-
-1. 选择「你们的关系」。
-2. 在「起草 · 语言模型」里选择来源，填 API Key。
-3. 来源没有默认模型时，点「获取模型」选一个，或手动输入模型 id。
-4. 保存。
-
-### 2.1 选择人格
-
-在主界面「对象设定 > 编辑设定」中，每个会话可以单独选择对话人格，并保存关系、背景和口吻。人格不会改变模型的安全边界或候选数量；切换会话不会串用上一会话的人格。
-
-### 3. 使用
-
-打开 PC 微信或 QQ 聊天窗口，保持窗口不最小化。对方来新消息后，悬浮窗会给判断摘要和 3 条候选；点「填入」，自己检查、修改、发送。
-
-### QQ
-
-1. 登录 QQNT。
-2. 在会话列表里**双击**联系人/群，打开独立的聊天窗口。
-3. 让这个独立窗口保持可见，再启动或重新开启采集。
-
-QQ 主列表窗标题是「QQ」，程序会刻意跳过它，只读取独立会话窗。若只开着主列表，会提示“QQ 会话窗口没开”。
-
-## 数据库模式的前置条件与范围
-
-- 仅登录 QQ 或微信客户端并填写 DeepSeek Key，不会自动获得全部聊天记录。
-- 微信数据库模式依赖 Moect 已缓存的账号密钥及本地数据库，或 Moect 导出的明文快照；本项目不负责提取微信密钥。快照模式只能读取快照中已有的历史，不能代表客户端实时消息。
-- QQ 数据库模式依赖独立的 `services/qq_chat_archive` 配置和归档库。实时消息需要连接 SnowLuma/OneBot 消息源；更早的历史需要先用 QQ Dump 生成快照，点击「拉取所选会话」时会按当前会话和日期范围触发一次增量导入。有限页数的断线补拉不保证补齐全部历史。
-- 数据库会话目录每个平台最多读取 2000 个，但目录阶段不读取消息正文和摘要。先选择一个联系人/群并设置起止日期，点击「拉取所选会话」后才读取该会话在范围内的记录。
-- 起止日期按北京时间自然日计算，包含结束日期当天；切换会话或日期会清空旧缓存，未选择会话时后端拒绝读取消息正文。
-- 单次拉取最多显示 45 条，日常生成按「参考上下文」使用其中最近 3～30 条，不会把全库或其他会话交给模型。
-- 「AI 概括关系」是单独的手动操作，从当前会话历史中抽样；不等于模型已经学习全部聊天。
-- 新消息自动分析默认关闭。开启后也仅对当前会话（或自动跟随切到的会话）触发，不能视为同时为所有联系人生成回复。
-- 回复候选仍需人工确认。数据库模式下的微信和普通 QQ 会话只复制候选；配置了群桥接的指定 QQ 群可以在二次确认后手动发送。
-
-## API 类型与预设
-
-| 预设 | API 类型 | Base URL | 默认模型 |
-| --- | --- | --- | --- |
-| DeepSeek 官网 | openai | `https://api.deepseek.com` | `deepseek-flash` |
-| Moonshot (Kimi) | openai | `https://api.moonshot.cn/v1` | 需获取/手填 |
-| 智谱 GLM | openai | `https://open.bigmodel.cn/api/paas/v4` | 需获取/手填 |
-| 通义千问 | openai | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 需获取/手填 |
-| 硅基流动 | openai | `https://api.siliconflow.cn/v1` | 需获取/手填 |
-| 阶跃星辰 | openai | `https://api.stepfun.com/v1` | 需获取/手填 |
-| 百川智能 | openai | `https://api.baichuan-ai.com/v1` | 需获取/手填 |
-| Anthropic | anthropic | `https://api.anthropic.com` | 需获取/手填 |
-| 自定义 · OpenAI 兼容 | openai | 自己填 | 自己填 |
-| 自定义 · Anthropic 兼容 | anthropic | 自己填 | 自己填 |
-
-预设只是地址和协议快捷方式；接口新增模型不用改代码，直接手填模型 id。
-自定义 OpenAI 兼容地址通常以 `/v1` 结尾；Anthropic SDK 会自行追加 `/v1/messages`，
-所以自定义 Anthropic 地址一般填到网关根路径，不要重复加 `/v1`。
-
-## 设置说明
-
-配置文件在可执行文件旁边的 `config.json`；密钥只写 Windows 用户环境变量
-`HKCU\Environment`，不出现在 `config.json`、日志或截图里。
-从旧版升级且已有 `LLM_API_KEY` 时，若配置里还没有密钥指纹，程序会要求重新填写一次 key，以确认它确实属于当前来源。
-
-| 设置 | 说明 | 配置字段 |
-| --- | --- | --- |
-| 你们的关系 | 恋人/朋友/同事/家人/自定义 | `relationship` |
-| 参考上下文 | 判断和起草各看最近多少条，3~30 | `context` |
-| 说话风格 | 一句话描述你的口吻，只喂给起草 | `style` |
-| 起草来源 | 预设 key，见上表 | `draft_provider` |
-| 起草 Base URL | 仅自定义来源需要 | `draft_base_url` |
-| 起草模型 | 模型 id | `draft_model` |
-| 默认人格 | 新会话未单独设置时使用的人格 id | `default_persona` |
-| 默认拉取天数 | 新会话自动回填的日期跨度，默认 30 天 | `range_days` |
-| 密钥归属 | 当前 LLM 密钥是为哪个来源填的 | `key_owner` |
-| 密钥地址归属 | 自定义来源的密钥绑定的 Base URL | `key_base_url` |
-| 密钥指纹 | 校验环境变量里的 key 与当前来源是否仍是同一次保存，不保存原文 | `key_fingerprint` |
-| 群聊指定回复对象 | 群聊里按某个人写候选 | `reply_target` |
-| 发送前脱敏 | 发送前替换常见敏感信息，默认开 | `redact_sensitive` |
-| 思考模式 | 更慢更贵，默认关 | `thinking` |
-| 启动检查更新 | 仅在设置 `AI_HELP_CHAT_UPDATE_API` 时查询自定义 Release 地址，默认关闭 | `check_update` |
-| 调试视图 | 显示 OCR 识别框，默认关 | `debug_view` |
-| 会话人格 | 每个会话独立保存的人格 id（`natural` / `warm` / `witty` / `concise` / `rigorous` / `mentor` / `romantic` / `formal`） | `app_profiles.by_id.*.persona` |
-
-## 隐私与边界
-
-- 只读取自己电脑上本地已登录/已归档的数据源（当前可见聊天窗口 OCR，或本机 Moect 微信数据库 / `services/qq_chat_archive` 本地归档库）。
-- 屏幕 OCR 截图只在内存中由本地 RapidOCR 识别，不写磁盘、不上传。
-- **「立即生成建议」外发范围**：最近 N 条对话文本（由「参考上下文」控制，3~30 条）、当前会话关系设定、你最近 12 条 60 字以内的短消息（口吻样本）、你填写的说话风格；群聊指定对象时附带目标占位符。
-- **「AI 概括关系」外发范围**：仅在你手动点击「AI 概括关系」按钮时触发，按早期/中期/近期从当前会话抽样最多 80 条（OCR 模式最多 60 条）历史文字与统计摘要发往你配置的起草模型；不受日常「参考上下文」条数限制。
-- **发送前脱敏（默认开启）**：快速建议与「AI 概括关系」均走统一结构化脱敏出口——移除备注/昵称/会话标题等直接标识，将手机号、邮箱、身份证、银行卡、座机、群号替换为占位符，并将发言人、`@提及` 与 `[回复 某某「…」]` 中的已知成员名统一映射为 `群成员A/B/...`（自由文本中的地址或未登记姓名仍可能保留）；本地界面显示与剪贴板/填入框保留原文。
-- 切换来源时，配置里的密钥指纹会与实际环境变量核对；保存中断或注册表写入失败时旧 key 会被拒绝，要求重新填写。
-- 没有项目自建服务器，请求直接发往你配置的模型接口。
-- 不自动发送；归档私聊/微信会话默认仅复制到剪贴板，避免跨窗口误填；不碰转账、红包、收款界面。
-- PC 端的 API Key 只进环境变量/注册表；手机端在「助手」页填写的 Key 保存在本机归档服务的 `data/assistant.json`，不会返回给页面或写进聊天记录；报错文本会脱敏。电脑端没有单独配置来源时会复用手机保存的 DeepSeek Key 和对应会话的人格/关系背景；本机显式配置或保存过专属设定后以本机为准。
 
 ## 项目结构
 
-```text
-app/                 Qt 悬浮窗、设置页、截图/OCR 子进程、填入逻辑
-  activity.py        运行过程事件流（不落盘、不记录正文和密钥）
-core/                与 UI 无关的分析链
-  providers.py       API 类型与预设表
-  llm.py             OpenAI / Anthropic 两种 SDK 适配
-  judge.py           用起草模型做判断的 JSON 适配
-  privacy.py         发送前的本地规则脱敏
-  engine.py          判断 → 起草 → 排序
-  questions.py       判断题、状态构造、判断小抄
-  draft.py           起草 3 条候选
-docs/                设计和平台说明
-probe/               只用于开发排查的探针
-tools/               界面预览和端到端 demo
-```
+| 目录或文件 | 用途 |
+| :--- | :--- |
+| [main.py](main.py) · [app/](app/) | Windows 入口、PySide6 漫画分镜界面、微信 4.x UIA 直读、全局快捷键与托盘维护 |
+| [core/](core/) | 对话判断、起草、8 种表达人格、4 档攻略、本地脱敏、模型适配与局域网传输 |
+| [mobile/android/](mobile/android/) | 独立 Android 应用（`NotificationListenerService` 上下文抓取、本机加密存储、WebView 界面） |
+| [services/qq_chat_archive/](services/qq_chat_archive/) | QQ 本地归档服务与可选 Web 浏览端 |
+| [tests/](tests/) · [tools/](tools/) | PC/Android 自动化回归、图标生成与防密钥泄漏发布脚本 [release_guard.py](tools/release_guard.py) |
+| [docs/](docs/) · [使用教程.md](使用教程.md) | 首次安装配置、感情养成操作指南与视觉资源 |
 
-## 测试
+<a id="boundaries"></a>
 
-```bash
-.venv\Scripts\python -m pytest -q
-```
+## 工程边界与可核验保证
 
-测试覆盖：
+| 环节 | 可核对的证据 | 异常与安全兜底 |
+| :--- | :--- | :--- |
+| 单窗口读取与内存处理 | PC 端微信 4.x 走单窗口 UIA 直读，OCR 兜底帧全程驻留内存绝不落盘；Android 仅对用户选中的通知会话保存正文。 | 窗口最小化或会话切换时立刻中止读取并提示确认，绝不跨会话静默送模。 |
+| 模型密钥与发送前脱敏 | PC API Key 存于 Windows 用户环境变量，Android 使用系统 Keystore 加密；发送前默认脱敏手机号、邮箱等常见敏感信息。 | 局域网共享与导出配置自动剥离密钥；发版前经 `tools/release_guard.py` 强制拦截任何凭据模式。 |
+| 回复确认与零自动发送 | PC 与 Android 均仅提供「复制回复」按钮，不向第三方聊天框注入自动按键，不申请 Android 无障碍权限。 | 由用户在原聊天窗口核对收件人与文案后手动粘贴并决定是否发送。 |
+| 可核验发版与更新 | Release 附带 `SHA256SUMS.txt`；PC 更新器白名单校验 GitHub 官方域名并比对 SHA-256。 | 哈希不一致或非受信任域名立即拒绝并清理临时文件。 |
 
-- API 类型/预设表不变式，确保 OpenRouter 不再出现；
-- QQ 独立会话窗、消息区分隔线、默认蓝色气泡和背景取样；
-- 来源切换后的模型、Base URL、密钥归属；
-- LLM 判断 JSON 的解析、choice key 校验和分数夹取；
-- engine 用同一把起草模型完成判断、起草和排序。
-- 手机号、邮箱、证件、银行卡和群昵称脱敏，以及 engine 调用前的集成边界。
+<a id="faq"></a>
 
-## 打包
+## 常见问题（FAQ）
 
-```bash
-build.bat
-```
+**为什么两端都采用「复制回复」而不是自动填入或自动发送？**
 
-产物在 `dist/ai_help_chat/`，运行其中的 `ai_help_chat.exe`。发布压缩包不包含个人 `config.json`、聊天数据库、图片归档或 API Key；首次运行按指引填写即可。exe 未签名，Windows SmartScreen 可能提示；介意就自己从源码打包。手机端网页不属于这个 exe，按 `services/qq_chat_archive/README.md` 单独启动或使用单独的手机端发行包；手机连上同一局域网后可以浏览归档，也可以在「助手」页完成 Key、范围、人格和候选生成。
+直接向微信/QQ 注入输入或申请 Android 无障碍权限容易触发系统受限策略与客户端风控，也存在窗口切换误发风险。采用「一键复制 → 自行粘贴发送」既安全可控，也方便你发前做最后一句口吻微调；PC 端顶部保留了一键「聚焦聊天窗口」准星按钮方便快速切回对话。
 
-## 已知限制
+**微信 4.x 识别窗口标题和对话需要读取整个聊天数据库吗？**
 
-- 微信或 QQ 的窗口布局、DPI 缩放、主题变化可能导致 OCR 识别失败，需要更新 `app/chatapps.py` 里的适配。
-- QQ 目前按默认浅色主题和默认蓝色自己气泡（`#0099FF`）适配；自定义聊天气泡颜色可能把自己的消息判成对方。QQ 主列表窗不会被采集，必须使用独立会话窗。
-- QQ 群聊的发言人行仍依赖 OCR；名字漏识别时会挂到上一位，重要群聊请人工核对。
-- 只支持 OpenAI / Anthropic 两类协议；其他协议请用自定义兼容网关。
-- 判断质量取决于所选模型；小模型可能给出泛化建议，重要对话仍要自己判断。
-- 脱敏是规则过滤，不等同于完整匿名化；地址、真实姓名等自由文本仍可能进入模型请求，可在设置里关闭或自行修改源码。
-- 不提供自动发送，也不建议做自动发送：个人微信没有官方 API，自动化有封号风险。
+不需要。`v0.3.0` 针对微信 4.x 实现了单窗口 Windows UIA 直读（`app/uia_chat_reader.py`），只读取当前打开的这一个聊天窗口标题与视口内可见的几条消息，耗时约 180ms，不扫描任何大文件或全量本地库。
 
-## 开源许可
+**手机端需要一直连着电脑才能用吗？Android 13–16 授权开关变灰怎么办？**
 
-本项目采用 **MIT License**（`MIT`）。
-完整许可正文与版权信息见 `LICENSE`。
-`NOTICE` 记录第三方组件的许可信息（已移除全部 GPL 强传染依赖，桌面端基于纯 `PySide6`（LGPL-3.0）动态链接构建）。
+不需要，Android APK 可完全独立运行（通过通知监听获取选中好友上下文并直连你配置的模型 API）。只有想把电脑上的多天历史补齐到手机时才需要局域网临时配对。若 Android 13–16 系统通知授权开关呈灰色，在应用弹窗点「打开应用详情（解锁受限设置）」→ 右上角 `⋮` → 允许受限设置后再返回开启即可。
 
-### 实时回复与独立 Android 端
+**支持哪些大模型？会自动消耗 API 额度吗？**
 
-安装后直接在引导内配置密钥、消息来源、会话日期、人格和生成方式，完成后进入对应会话。详见 [首次安装与配置教程](docs/FIRST_RUN.md)。
+默认支持 DeepSeek 官网，也内置 Moonshot (Kimi)、智谱 GLM、通义千问、硅基流动、阶跃星辰、百川智能、Anthropic 以及任意 OpenAI / Anthropic 兼容自定义地址。自动生成默认关闭，仅在你主动点击「立即生成」或按 `Alt+Q` 时才发起请求。
 
-对象选择、历史范围与实时增量、自动生成、独立 Android 安装与限制见 [PC / 移动端实时回复说明](docs/REALTIME_ASSISTANT.md)。Android 使用本机通知接收和本机模型调用，PC 关闭也可运行；手机通知记录不等于完整历史记录。
+<a id="english"></a>
 
+## English Overview
 
-PC 与 Android 的独立运行、功能对照和局域网会话共享，见 [跨端功能说明](docs/CLIENT_PARITY.md)。
+**AI Help Chat (efHelpme)** is an open-source, local-first AI reply and relationship-coaching companion for **WeChat and QQ**, available for both **Windows (PySide6)** and standalone **Android (9+)**. On Windows, it reads only the single currently open WeChat 4.x chat window via Windows UI Automation (with RapidOCR fallback for QQ/KakaoTalk) or optional local archives, and helps you craft natural replies tailored by 8 personas, 4 pursuit intensity levels (disabled in group chats), per-turn conversation goals, and draft polishing. On Android, it runs completely standalone using opt-in `NotificationListenerService` context capture without requiring Accessibility permissions. Both platforms strictly follow a **copy-only, human-confirmed sending** workflow with default local PII redaction, AES-GCM encrypted LAN history sync, and SHA-256 verified releases under the MIT License.
+
+## 许可
+
+本项目主体采用 **[MIT License](LICENSE)** 开源发布。桌面端使用 PySide6，前端基础模板采用 **[Apache-2.0](LICENSE-APACHE-2.0)**，完整第三方组件许可与署名见 [NOTICE](NOTICE)。

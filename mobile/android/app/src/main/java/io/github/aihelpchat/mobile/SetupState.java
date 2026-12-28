@@ -13,6 +13,7 @@ final class SetupState {
         }
         clean.put("step", Math.max(0, Math.min(3, input.optInt("step"))));
         clean.put("limit", Math.max(3, Math.min(30, input.optInt("limit", 10))));
+        clean.put("pursuitLevel", Math.max(0, Math.min(3, input.optInt("pursuitLevel", 0))));
         clean.put("listen", input.optBoolean("listen", true)).put("auto", input.optBoolean("auto"));
         return clean;
     }

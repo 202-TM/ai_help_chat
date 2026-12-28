@@ -13,11 +13,14 @@ import time
 import traceback
 
 from app import activity, chatapps, settings, update, worker
-from app.capture import chat_area, find_active_chat_hwnd, grab_window_frame
-from app.fill import fill, window_identity
+from app.capture import (
+    _chat_app_for_hwnd, chat_area, find_active_chat_hwnd, find_chat_hwnd_by_title, grab_window_frame,
+)
+from app.fill import fill, focus_window, window_identity
 from app.i18n import T
 from app.ocr import Reader, read_title
 from app.overlay import Overlay
+from app.uia_chat_reader import read_wechat_window_uia, read_window_title_fast
 from app.version import VERSION
 from core.engine import analyze
 from core.fast_strategy import summarize_relationship
@@ -100,33 +103,175 @@ def target_of(title):
     return chat["senders"][0] if chat["senders"] else None
 
 
+def _resolve_live_title(hwnd, app, win_title=""):
+    """快速解析单个实时聊天窗的会话名：优先原生标题（0.1ms），微信主窗走 UIA。"""
+    direct = read_window_title_fast(hwnd, app, window_title=win_title)
+    if direct:
+        return direct
+    if app.key == "wechat":
+        uia = read_wechat_window_uia(hwnd)
+        if uia and uia.get("title"):
+            return uia["title"]
+    return ""
+
+
+def _archived_base_target(shown: str):
+    """解析归档会话名对应的原始对象名与平台 key（用于匹配已打开的实时聊天窗口）。"""
+    for suffix, app_key in (
+        (chatapps.WECHAT_PRIVATE_SUFFIX, "wechat"),
+        (chatapps.WECHAT_GROUP_SUFFIX, "wechat"),
+        (chatapps.ARCHIVED_PRIVATE_SUFFIX, "qq"),
+        (chatapps.ARCHIVED_GROUP_SUFFIX, "qq"),
+    ):
+        if shown.endswith(suffix):
+            base = shown[:-len(suffix)].strip()
+            if base:
+                return base, app_key
+    return None, None
+
+
+def has_live_window_for(shown: str) -> bool:
+    """判断归档会话是否已有精确同名的实时聊天窗口打开，仅核验通过时才允许触发自动填入。"""
+    base_name, archived_app = _archived_base_target(shown)
+    if not base_name:
+        return False
+    return find_chat_hwnd_by_title(base_name, want=chatapps.get(archived_app), exclude_hwnd=_overlay_hwnd()) is not None
+
+
+def _sync_live_hwnd_for_fill(shown: str):
+    """点击填入时按当前打开的匹配窗口做一次精确核验绑定（支持实时会话与归档会话同名实时窗）。"""
+    base_name, archived_app = _archived_base_target(shown)
+    if base_name:
+        want = chatapps.get(archived_app)
+        hit = find_chat_hwnd_by_title(base_name, want=want, exclude_hwnd=_overlay_hwnd())
+        if not hit:
+            return None, None, {}
+        cand_hwnd, found_app, win_title = hit
+        try:
+            pid, raw_title = window_identity(cand_hwnd)
+        except RuntimeError:
+            return None, None, {}
+        geometry = dict(chat=shown, ocr_title=base_name, pid=pid, window_title=raw_title)
+        return cand_hwnd, found_app.key, geometry
+
+    want = _wanted(settings.capture_platform())
+    hwnd = state.get("hwnd")
+    app_key = state.get("app")
+    if hwnd and ctypes.windll.user32.IsWindow(hwnd) and state.get("chat") == shown:
+        return hwnd, app_key, state.get("geometry") or {}
+    # 优先精确按标题查找已打开的独立聊天窗（即使它暂时不在最前台）
+    hit = find_chat_hwnd_by_title(shown, want=want, exclude_hwnd=_overlay_hwnd())
+    if hit:
+        cand_hwnd, found_app, _ = hit
+        try:
+            pid, win_title = window_identity(cand_hwnd)
+        except RuntimeError:
+            return None, None, {}
+        raw = _resolve_live_title(cand_hwnd, found_app, win_title=win_title) or shown
+        live_title = _live_title(raw, found_app.key)
+        if live_title == shown:
+            geometry = dict(chat=live_title, ocr_title=raw, pid=pid, window_title=win_title)
+            state.update(hwnd=cand_hwnd, app=found_app.key, chat=live_title, geometry=geometry)
+            return cand_hwnd, found_app.key, geometry
+    try:
+        cand_hwnd, found_app = find_active_chat_hwnd(
+            hwnd, want=want, exclude_hwnd=_overlay_hwnd(),
+        )
+    except (RuntimeError, OSError):
+        return None, None, {}
+    try:
+        pid, win_title = window_identity(cand_hwnd)
+    except RuntimeError:
+        return None, None, {}
+    raw = _resolve_live_title(cand_hwnd, found_app, win_title=win_title)
+    if not raw:
+        return None, None, {}
+    live_title = _live_title(raw, found_app.key)
+    if live_title != shown:
+        return None, None, {}
+    geometry = dict(chat=live_title, ocr_title=raw, pid=pid, window_title=win_title)
+    state.update(hwnd=cand_hwnd, app=found_app.key, chat=live_title, geometry=geometry)
+    return cand_hwnd, found_app.key, geometry
+
+
 def fill_reply(text):
     shown = ov.current_chat()
     revision = chat_of(shown)["rev"] if shown else None
     drain()  # Consume pending conversation updates before locating an editor.
     if shown != ov.current_chat() or (shown and revision != chat_of(shown)["rev"]):
         raise RuntimeError(T("会话或新消息刚刚更新，已仅复制，请确认后再填入"))
-    if not shown or chatapps.is_archived_chat(shown) or not capture_on.is_set() or shown != state["chat"]:
-        raise RuntimeError(T("当前显示会话与采集窗口不一致，已仅复制到剪贴板"))
-    if state["hwnd"] is None or not ctypes.windll.user32.IsWindow(state["hwnd"]):
-        raise RuntimeError(T("未找到聊天窗口，请确认已经打开"))
-    geometry = state.get("geometry") or {}
+    if not shown:
+        raise RuntimeError(T("尚未选择会话，已仅复制到剪贴板"))
+    archived = chatapps.is_archived_chat(shown)
+    hwnd, app_key, geometry = _sync_live_hwnd_for_fill(shown)
+    if not hwnd or not ctypes.windll.user32.IsWindow(hwnd) or (not archived and shown != state["chat"]):
+        raise RuntimeError(T("未检测到对应已打开的聊天窗口，已仅复制到剪贴板"))
     if geometry and geometry.get("chat") != shown:
         raise RuntimeError(T("正在更新会话，请等待识别完成后再填入"))
     if settings.reply_target() and ov.at_prefix_enabled():
         target = target_of(shown)
-        if target:
+        if target and not text.startswith(f"@{target}"):
             text = f"@{target} " + text
-    hwnd = state["hwnd"]
-    result = fill(hwnd, state["area"], text, expected_pid=geometry.get("pid"),
-                  expected_title=geometry.get("window_title"), app_key=state.get("app"),
+    frame_size = geometry.get("frame_size")
+    area = state.get("area") if (not archived and state.get("hwnd") == hwnd) else None
+    if area is None:
+        try:
+            full = grab_window_frame(hwnd)
+            if full is not None:
+                found_app = chatapps.get(app_key or state.get("app"))
+                ca = chat_area(full, layout=found_app.layout)
+                if ca is not None:
+                    area = tuple(int(v) for v in ca[:4])
+                    frame_size = (full.shape[1], full.shape[0])
+        except Exception:
+            pass
+    result = fill(hwnd, area, text, frame_size=frame_size, expected_pid=geometry.get("pid"),
+                  expected_title=geometry.get("window_title"), app_key=app_key or state.get("app"),
                   expected_chat=geometry.get("ocr_title", shown),
-                  guard=lambda: capture_on.is_set() and ov.current_chat() == shown and state["chat"] == shown
-                  and state["hwnd"] == hwnd and chat_of(shown)["rev"] == revision)
+                  guard=lambda: ov.current_chat() == shown and chat_of(shown)["rev"] == revision
+                  and (archived or (state["chat"] == shown and state["hwnd"] == hwnd)))
     method = "直接写入" if result.method == "value" else "控件聚焦粘贴"
     activity.log("填入", f"「{shown}」{method}：" + ("已确认输入框内容（未发送）" if result.confirmed else "请确认输入框内容（未发送）"),
                  level="success" if result.confirmed else "info")
     return result
+
+
+def focus_chat_window():
+    """一键恢复并聚焦目标聊天窗口，同时同步当前会话名与 hwnd。"""
+    want = _wanted(settings.capture_platform())
+    preferred = state.get("hwnd")
+    try:
+        hwnd, found_app = find_active_chat_hwnd(
+            preferred, want=want, exclude_hwnd=_overlay_hwnd(),
+        )
+    except (RuntimeError, OSError) as exc:
+        ov.set_status(str(exc), "warning")
+        return
+    try:
+        focus_window(hwnd)
+        pid, win_title = window_identity(hwnd)
+    except (RuntimeError, OSError) as exc:
+        ov.set_status(str(exc), "warning")
+        return
+    raw = _resolve_live_title(hwnd, found_app, win_title=win_title)
+    if raw:
+        title = _live_title(raw, found_app.key)
+        geometry = dict(chat=title, ocr_title=raw, pid=pid, window_title=win_title)
+        state.update(hwnd=hwnd, app=found_app.key, chat=title, geometry=geometry)
+        if hasattr(ov, "select_live_chat"):
+            ov.select_live_chat(title)
+        else:
+            ov.set_chat(title)
+        if capture_on.is_set() and (state["worker_hwnd"], state["worker_app"]) != (hwnd, found_app.key):
+            _switch_capture_to_window(hwnd, found_app.key)
+        ov.set_status(f"已聚焦聊天窗口「{title}」", "success")
+        activity.log("窗口", f"已聚焦并同步「{title}」({found_app.label})", level="success")
+    else:
+        state.update(hwnd=hwnd, app=found_app.key)
+        if capture_on.is_set() and (state["worker_hwnd"], state["worker_app"]) != (hwnd, found_app.key):
+            _switch_capture_to_window(hwnd, found_app.key)
+        ov.set_status(f"已聚焦 {found_app.label} 窗口，请在窗口中点开具体会话", "info")
+        activity.log("窗口", f"已聚焦 {found_app.label} 主窗口", level="info")
 
 
 def spawn_worker():
@@ -392,23 +537,39 @@ def _snapshot_and_analyze_bg(req, preferred_hwnd, overlay_hwnd):
         if full is None:
             fail("暂时拿不到聊天窗口画面，请确认聊天窗口未最小化")
             return
+        uia = read_wechat_window_uia(hwnd, frame=full) if found_app.key == "wechat" else None
         area = chat_area(full, layout=found_app.layout)
-        if area is None:
+        if area is None and uia is None:
             fail("消息区认不出来，请把聊天窗口稍微拉宽一点再试")
             return
-        x0, y0, x1, y1, bg, y_pane = area
-        rect = (int(x0), int(y0), int(x1), int(y1))
-        name = ""
-        try:
-            name = read_title(full[y_pane:y0, x0:x1], found_app)
-        except Exception:
+        if area is not None:
+            x0, y0, x1, y1, bg, y_pane = area
+            rect = (int(x0), int(y0), int(x1), int(y1))
+        else:
+            x0, y0, x1, y1 = uia["rect"]
+            bg, y_pane = uia["pane_bg"], 0
+            rect = (int(x0), int(y0), int(x1), int(y1))
+        direct_title = read_window_title_fast(hwnd, found_app, window_title=win_title) or (
+            uia["title"] if uia else ""
+        )
+        if direct_title:
+            title = direct_title
+        else:
             name = ""
-        title = (name or win_title).strip()
+            if area is not None:
+                try:
+                    name = read_title(full[y_pane:y0, x0:x1], found_app)
+                except Exception:
+                    name = ""
+            title = (name or win_title).strip()
         if not title or title in ("微信", "WeChat", "QQ") or chatapps.is_archived_chat(title):
             fail("无法确认当前会话，请打开具体聊天窗口后重试")
             return
-        reader = Reader(found_app)
-        lines = reader.read(full[y0:y1, x0:x1], bg)
+        if uia is not None:
+            lines = uia["lines"]
+        else:
+            reader = Reader(found_app)
+            lines = reader.read(full[y0:y1, x0:x1], bg)
         rows = [(who, text, sender) for who, sender, text, _y in lines if text]
         if window_identity(hwnd) != (pid, win_title):
             fail("窗口已经切换，请确认目标后重试")
@@ -775,7 +936,10 @@ def _probe_foreground_follow():
         _last_fg_sig = sig
         matched = matcher(buf.value, _foreground_process_name(hwnd))
         if isinstance(matched, str) and matched:
+            prev = ov.current_chat()
             ov.select_chat(matched)
+            if matched != prev and hasattr(ov, "notify_session_switch"):
+                ov.notify_session_switch(matched, "已自动跟随切换")
     except Exception:
         pass
 
@@ -820,9 +984,13 @@ def drain():
                 state["geometry"] = dict(geometry, ocr_title=geometry["chat"], chat=state["chat"])
             continue
         if kind == "chat":
+            prev_chat = state["chat"]
             state["chat"] = _live_title(msg[1], state["worker_app"])
             state["area"] = state["geometry"] = None
             ov.set_chat(state["chat"])
+            if state["chat"] and state["chat"] != prev_chat and hasattr(ov, "notify_session_switch"):
+                if prev_chat or not ov.win.isVisible():
+                    ov.notify_session_switch(state["chat"], "已切换监听窗口")
             continue
         if kind == "debug":
             if dbg is not None:
@@ -886,20 +1054,56 @@ def drain():
 
 
 def _probe_foreground_chat_switch():
-    """实时采集开启时，如果用户把另一个 QQ/微信聊天框点到前台，自动切过去读取已有聊天，不再死盯旧窗口。"""
+    """轻量跟踪当前前台的 QQ/微信聊天窗口：即使未开持续采集，也能实时记住目标窗口并支持跟切与一键填入。"""
     global _last_fg_chat_probe
-    if not capture_on.is_set() or state["busy"] or _snapshot_busy:
+    if state["busy"] or _snapshot_busy:
         return
     now = time.monotonic()
-    if now - _last_fg_chat_probe < 1.2:
+    if now - _last_fg_chat_probe < 1.0:
         return
     _last_fg_chat_probe = now
+    want = _wanted(settings.capture_platform())
+    if capture_on.is_set():
+        try:
+            hwnd, app = find_active_chat_hwnd(state["worker_hwnd"], want=want, exclude_hwnd=_overlay_hwnd())
+            if hwnd and hwnd != state["worker_hwnd"] and (want is None or app is want):
+                _switch_capture_to_window(hwnd, app.key)
+                activity.log("采集", "检测到新的活动聊天窗，自动切换采集目标", level="info")
+        except (RuntimeError, OSError):
+            return
+        return
+    # 未开启持续截图采集时，仅做 0.1ms 前台窗口句柄检查（不截图、不 OCR、不扫库）
     try:
-        want = _wanted(settings.capture_platform())
-        hwnd, app = find_active_chat_hwnd(state["worker_hwnd"], want=want, exclude_hwnd=_overlay_hwnd())
-        if hwnd and hwnd != state["worker_hwnd"] and (want is None or app is want):
-            _switch_capture_to_window(hwnd, app.key)
-            activity.log("采集", "检测到新的活动聊天窗，自动切换采集目标", level="info")
+        fg = ctypes.windll.user32.GetForegroundWindow()
+        if not fg or fg == _overlay_hwnd():
+            return
+        app, win_title = _chat_app_for_hwnd(fg)
+        if app is None or (want is not None and app is not want):
+            return
+        direct = read_window_title_fast(fg, app, window_title=win_title)
+        if not direct:
+            return
+        title = _live_title(direct, app.key)
+        pid, raw_win_title = window_identity(fg)
+        shown = ov.current_chat() or ""
+        if shown == title:
+            state.update(
+                hwnd=int(fg),
+                app=app.key,
+                chat=title,
+                geometry=dict(chat=title, ocr_title=direct, pid=pid, window_title=raw_win_title),
+            )
+        elif not shown or (ov.auto_follow_enabled() and can_auto_switch()):
+            prev = shown
+            state.update(
+                hwnd=int(fg),
+                app=app.key,
+                chat=title,
+                geometry=dict(chat=title, ocr_title=direct, pid=pid, window_title=raw_win_title),
+            )
+            ov.set_chat(title)
+            if prev and title != prev and hasattr(ov, "notify_session_switch"):
+                ov.notify_session_switch(title, "已自动同步当前聊天窗口")
     except (RuntimeError, OSError):
         return
 
@@ -1042,6 +1246,8 @@ if __name__ == "__main__":
     child = dbg = None
     ov = Overlay(
         on_fill=fill_reply,
+        on_focus_window=focus_chat_window,
+        has_live_window_for=has_live_window_for,
         on_toggle_capture=on_toggle_capture,
         on_target_change=on_target_change,
         on_capture_platform_changed=on_capture_platform_changed,
