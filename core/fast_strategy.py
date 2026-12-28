@@ -118,6 +118,7 @@ def fast_analyze(
     timeout: float = 25,
     user_goal: str = "",
     user_draft: str = "",
+    extra_notes: list[str] | None = None,
 ) -> dict:
     """Single-shot unified analysis + 3 natural reply candidates across OpenAI/Anthropic providers."""
     if not is_group and explicit_boundary(messages):
@@ -218,6 +219,10 @@ def fast_analyze(
         "可选策略：" + json.dumps(criteria, ensure_ascii=False)
     )
     payload = {"relationship": relationship, "transcript": transcript}
+    if extra_notes:
+        notes = [str(n).strip()[:300] for n in extra_notes[-8:] if str(n).strip()]
+        if notes:
+            payload["user_supplementary_notes"] = notes
     if samples:
         payload["my_usual_tone_samples"] = samples
     if style.strip():

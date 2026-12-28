@@ -204,7 +204,8 @@ def draft_candidates(messages: list, relationship: str, provider: str = "deepsee
                      reply_to: str | None = None, style: str = "", thinking: bool = False,
                      guidance: str | None = None, api_key: str | None = None,
                      user_goal: str = "", user_draft: str = "",
-                     coaching_out: dict | None = None, is_group: bool = False) -> list[str]:
+                     coaching_out: dict | None = None, is_group: bool = False,
+                     extra_notes: list[str] | None = None) -> list[str]:
     """messages: [(from, text)] 或 [(from, text, name)]，from ∈ {her, me}，name = 群里的发言人；
     只看最近 keep 条。返回最多 3 条中文候选（过滤后可能是 0 条，调用方要处理）。
 
@@ -244,6 +245,9 @@ def draft_candidates(messages: list, relationship: str, provider: str = "deepsee
         user += f"\n\n这是群聊。你要回复的是「{reply_to}」的话，三条候选都对 TA 说，不要@别人。"
     if guidance and guidance.strip():
         user += f"\n\n{guidance.strip()}"
+    notes = [str(n).strip()[:300] for n in (extra_notes or [])[-8:] if str(n).strip()]
+    if notes:
+        user += "\n\n用户补充的额外背景：\n" + "\n".join(f"- {n}" for n in notes)
     goal_clean = str(user_goal or "").strip()[:300]
     draft_clean = str(user_draft or "").strip()[:400]
     want_coaching = coaching_out is not None and bool(goal_clean or draft_clean)

@@ -22,6 +22,7 @@ from app.ocr import Reader, read_title
 from app.overlay import Overlay
 from app.uia_chat_reader import read_wechat_window_uia, read_window_title_fast
 from app.version import VERSION
+from core.copilot import copilot_turn
 from core.engine import analyze
 from core.fast_strategy import summarize_relationship
 
@@ -54,6 +55,7 @@ def chat_of(title):
     return chats.setdefault(title, {
         "history": deque(maxlen=60), "result": None, "rev": 0,
         "target": None, "senders": [], "busy": False,
+        "copilot_history": [], "extra_notes": [],
     })
 
 
@@ -394,7 +396,7 @@ def initialize_capture():
                    if ov.qqGroup.configured else "请先配置消息来源并选择会话；需要屏幕识别时手动开启采集")
 
 
-def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names, user_goal="", user_draft=""):
+def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names, user_goal="", user_draft="", extra_notes=None):
     try:
         out = analyze(
             msgs, cfg["relationship"],
@@ -411,6 +413,7 @@ def analyze_bg(msgs, title, revision, reply_to, cfg, is_group, known_names, user
             known_names=known_names,
             user_goal=user_goal,
             user_draft=user_draft,
+            extra_notes=extra_notes,
         )
         results.put(("ok", out, title, revision))
         activity.log(
@@ -456,6 +459,92 @@ def start_update_install(info: dict):
     threading.Thread(target=install_update_bg, args=(dict(info),), daemon=True).start()
 
 
+def copilot_bg(msgs, title, revision, user_text, copilot_hist, cur_cands, reply_to, cfg, is_group, known_names):
+    try:
+        out = copilot_turn(
+            msgs,
+            cfg["relationship"],
+            user_text,
+            copilot_history=copilot_hist,
+            current_candidates=cur_cands,
+            provider=cfg["provider"],
+            model=cfg["model"] or None,
+            base_url=cfg["base_url"] or None,
+            api_key=cfg["api_key"],
+            keep=cfg["context"],
+            reply_to=reply_to,
+            style=cfg["style"],
+            thinking=cfg["thinking"],
+            redact_sensitive=cfg["redact_sensitive"],
+            is_group=is_group,
+            known_names=known_names,
+        )
+        results.put(("copilot_ok", (out, user_text), title, revision))
+        activity.log("参谋", f"「{title}」参谋对话已完成并更新建议", level="success")
+    except Exception as e:
+        status = getattr(e, "status", None)
+        reason = f"HTTP {status}" if isinstance(status, int) else type(e).__name__
+        activity.log("参谋", f"「{title}」参谋对话失败 · {reason}", level="error")
+        results.put(("err", f"参谋对话失败: {e}", title, revision))
+
+
+def send_copilot(title, text):
+    text = str(text or "").strip()
+    if not title or not text:
+        return
+    archived = chatapps.is_archived_chat(title)
+    chat = chat_of(title)
+    if (chat["busy"] if archived else state["busy"]) or _snapshot_busy:
+        return
+    is_group = chatapps.is_archived_group(title) if archived else bool(chat["senders"])
+    pkey = ov.profile_key_of(title) if hasattr(ov, "profile_key_of") else None
+    cfg = settings.analysis_snapshot(title, profile_key=pkey, is_group=is_group)
+    if not cfg["api_key"]:
+        if conversation_is_current(title):
+            ov.set_status("请先在设置中配置模型密钥", "warning")
+        return
+    pending_auto.pop(title, None)
+    if archived:
+        chat["busy"] = True
+    else:
+        state["busy"] = True
+    if conversation_is_current(title):
+        ov.set_busy(True)
+        ov.set_status("参谋正在结合你的补充信息调整回复…", "busy")
+    reply_to = target_of(title) if settings.reply_target() else None
+    known_names = list(ov.known_names_of(title)) if hasattr(ov, "known_names_of") else []
+    cur_cands = list((chat.get("result") or {}).get("candidates") or [])
+    try:
+        _LLM_POOL.submit(
+            copilot_bg,
+            list(chat["history"]),
+            title,
+            chat["rev"],
+            text,
+            list(chat.get("copilot_history") or []),
+            cur_cands,
+            reply_to,
+            cfg,
+            is_group,
+            known_names,
+        )
+    except Exception:
+        if archived:
+            chat["busy"] = False
+        else:
+            state["busy"] = False
+        _sync_current_busy_ui()
+        ov.set_status("参谋对话未能启动，请重试", "error")
+
+
+def clear_copilot(title):
+    if not title:
+        return
+    chat = chat_of(title)
+    chat["copilot_history"] = []
+    chat["extra_notes"] = []
+
+
 def start_analyze(title, msgs, *, silent=False, coaching=None):
     if not title or not msgs:
         return
@@ -496,7 +585,7 @@ def start_analyze(title, msgs, *, silent=False, coaching=None):
     )
     try:
         _LLM_POOL.submit(analyze_bg, list(msgs), title, chat["rev"], reply_to, cfg, is_group,
-                         known_names, user_goal, user_draft)
+                         known_names, user_goal, user_draft, list(chat.get("extra_notes") or []))
     except Exception:
         if archived:
             chat["busy"] = False
@@ -1201,9 +1290,26 @@ def tick():
                     chat["result"] = stored
                     if visible:
                         ov.show(stored)
-                        if is_stale:
-                            ov.invalidate_replies()
-                            ov.set_status("刚生成的建议基于旧上下文，已标为上次建议；可再点“立即生成建议”", "warning")
+                elif kind == "copilot_ok":
+                    if revision != chat["rev"]:
+                        if visible:
+                            _sync_current_busy_ui()
+                            ov.set_status("收到更新的消息，已丢弃旧参谋结果", "warning")
+                        continue
+                    out, user_text = r
+                    chat["result"] = out
+                    chat.setdefault("copilot_history", []).extend([
+                        {"role": "user", "content": user_text},
+                        {"role": "assistant", "content": out.get("advisor_reply", "")},
+                    ])
+                    del chat["copilot_history"][:-16]
+                    chat.setdefault("extra_notes", []).append(user_text[:300])
+                    del chat["extra_notes"][:-8]
+                    if visible:
+                        ov.show(out)
+                        ov.show_copilot_reply(title, user_text, out.get("advisor_reply", ""), out.get("memory_candidate", ""))
+                    else:
+                        ov.show_copilot_reply(title, user_text, out.get("advisor_reply", ""), out.get("memory_candidate", ""))
                 elif visible:
                     _sync_current_busy_ui()
                     ov.set_status(str(r)[:180], "error")
@@ -1225,6 +1331,22 @@ def tick():
                 chat_of(title)["result"] = r
                 if visible:
                     ov.show(r)
+                else:
+                    _sync_current_busy_ui()
+            elif kind == "copilot_ok":
+                chat = chat_of(title)
+                out, user_text = r
+                chat["result"] = out
+                chat.setdefault("copilot_history", []).extend([
+                    {"role": "user", "content": user_text},
+                    {"role": "assistant", "content": out.get("advisor_reply", "")},
+                ])
+                del chat["copilot_history"][:-16]
+                chat.setdefault("extra_notes", []).append(user_text[:300])
+                del chat["extra_notes"][:-8]
+                ov.show_copilot_reply(title, user_text, out.get("advisor_reply", ""), out.get("memory_candidate", ""))
+                if visible:
+                    ov.show(out)
                 else:
                     _sync_current_busy_ui()
             else:
@@ -1263,6 +1385,8 @@ if __name__ == "__main__":
         on_follow_toggled=on_follow_toggled,
         on_auto_persona=auto_summarize_persona,
         on_persona_changed=on_persona_changed,
+        on_copilot_send=send_copilot,
+        on_copilot_clear=clear_copilot,
         result_of=lambda t: chats.get(t, {}).get("result"),
     )
     ov.start_archive_sync()
