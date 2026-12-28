@@ -48,7 +48,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             redact_sensitive: bool = True, *, fast_mode: bool = False,
             is_group: bool | None = None,
             known_names: list[str] | None = None,
-            user_goal: str = "", user_draft: str = "") -> dict:
+            user_goal: str = "", user_draft: str = "",
+            extra_notes: list[str] | None = None) -> dict:
     """messages: [(from, text)] from ∈ {her, me}，最新一条在最后；
     群聊里可以带第三项 name（说这句话的人），单聊不带。
 
@@ -77,6 +78,8 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             model_goal = redact_text(model_goal, name_map=name_map)
         if model_draft:
             model_draft = redact_text(model_draft, name_map=name_map)
+        if extra_notes:
+            extra_notes = [redact_text(str(n), name_map=name_map) for n in extra_notes if str(n).strip()]
     else:
         # Normalize any 4-tuple (who, text, sender, known_names) down to 2/3-tuple
         messages = [
@@ -104,6 +107,7 @@ def analyze(messages: list, relationship: str, model: str | None = None,
             timeout=timeout,
             user_goal=model_goal,
             user_draft=model_draft,
+            extra_notes=extra_notes,
         )
         res["reply_to"] = reply_to
         return res
@@ -127,6 +131,7 @@ def analyze(messages: list, relationship: str, model: str | None = None,
         reply_to=model_reply_to, style=style, thinking=thinking,
         guidance=guidance_text(answers) if judged else None,
         api_key=api_key,
+        extra_notes=extra_notes,
     )
     if is_grp:
         draft_kwargs["is_group"] = True

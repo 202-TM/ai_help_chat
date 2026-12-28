@@ -305,6 +305,7 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
                 "background": "" if known_rel else shared_rel,
                 "my_tone": "",
                 "stats_note": "",
+                "memories": [],
                 "persona": personas.normalize(shared.get("persona") or default_persona()),
                 "pursuit_level": 0,
                 "rev": 0,
@@ -314,6 +315,7 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
     if row.get("_deleted"):
         return {
             "relation": "", "background": "", "my_tone": "", "stats_note": "",
+            "memories": [],
             "persona": default_persona(), "pursuit_level": 0, "rev": rev,
         }
     try:
@@ -325,10 +327,24 @@ def profile_of(title: str, *, profile_key: str | None = None) -> dict:
         "background": str(row.get("background") or ""),
         "my_tone": str(row.get("my_tone") or ""),
         "stats_note": str(row.get("stats_note") or ""),
+        "memories": _normalize_memories(row.get("memories")),
         "persona": personas.normalize(row.get("persona") or default_persona()),
         "pursuit_level": pursuit_level,
         "rev": rev,
     }
+
+
+def _normalize_memories(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        text = " ".join(str(item or "").split()).strip()[:160]
+        if text and text not in out:
+            out.append(text)
+        if len(out) >= 12:
+            break
+    return out
 
 
 def profile_rev(title: str, *, profile_key: str | None = None) -> int:
@@ -343,6 +359,7 @@ def save_profile(
     relation: str | None = None,
     my_tone: str | None = None,
     stats_note: str | None = None,
+    memories: list[str] | None = None,
     persona: str | None = None,
     pursuit_level: int | None = None,
     profile_key: str | None = None,
@@ -383,11 +400,13 @@ def save_profile(
         except (TypeError, ValueError):
             kept_pursuit = 0
         next_pursuit = kept_pursuit if pursuit_level is None else max(0, min(len(PURSUIT_LEVELS) - 1, int(pursuit_level)))
+        kept_memories = [] if was_deleted else _normalize_memories(prev.get("memories") if isinstance(prev, dict) else [])
         entry = {
             "relation": ("" if was_deleted else prev.get("relation", "")) if relation is None else str(relation).strip()[:400],
             "background": str(background).strip()[:350],
             "my_tone": ("" if was_deleted else prev.get("my_tone", "")) if my_tone is None else str(my_tone).strip()[:200],
             "stats_note": ("" if was_deleted else prev.get("stats_note", "")) if stats_note is None else str(stats_note).strip()[:150],
+            "memories": kept_memories if memories is None else _normalize_memories(memories),
             "persona": kept_persona if persona is None else personas.normalize(persona),
             "pursuit_level": next_pursuit,
             "rev": cur_rev + 1,
@@ -448,18 +467,40 @@ def clear_profile(title: str, *, profile_key: str | None = None) -> None:
             _write_config(data)
 
 
+@_locked
+def add_profile_memory(title: str, memory: str, *, profile_key: str | None = None) -> bool:
+    """将用户确认的长期信息追加到当前联系人档案中（去重、最多保留 12 条）。"""
+    clean = " ".join(str(memory or "").split()).strip()[:160]
+    if not clean or (not title and not (profile_key or "").strip()):
+        return False
+    cur = profile_of(title, profile_key=profile_key)
+    existing = list(cur.get("memories") or [])
+    if clean in existing:
+        return False
+    existing.append(clean)
+    return save_profile(
+        title,
+        background=cur.get("background", ""),
+        memories=existing[-12:],
+        profile_key=profile_key,
+    )
+
+
 def profile_context(title: str, *, profile_key: str | None = None, redact_title: bool | None = None,
                     is_group: bool = False) -> str:
     row = profile_of(title, profile_key=profile_key)
     rel = row["relation"].strip()
     bg = row["background"].strip()
     tone = row["my_tone"].strip()
+    mems = list(row.get("memories") or [])
     pursuit = max(0, min(len(PURSUIT_HINTS) - 1, int(row.get("pursuit_level") or 0)))
     pursuit_note = PURSUIT_HINTS[pursuit]
     persona_note = personas.context(row.get("persona"))
     hide_name = redact_sensitive() if redact_title is None else bool(redact_title)
 
     def with_persona(text: str) -> str:
+        if mems:
+            text = f"{text}；长期记忆要点：{' / '.join(mems[:8])}"
         if pursuit_note and not is_group and not chatapps.is_archived_group(title):
             text = f"{text}；{pursuit_note}"
         return f"{text}；{persona_note}" if persona_note else text

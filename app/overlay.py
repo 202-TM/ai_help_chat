@@ -528,7 +528,8 @@ class Overlay:
                  on_view_changed=None, is_busy_of=None, can_auto_switch=None, on_follow_toggled=None,
                  on_auto_persona=None, on_persona_changed=None,
                  archive_config=None, moect_root=None, on_capture_platform_changed=None,
-                 on_focus_window=None, has_live_window_for=None):
+                 on_focus_window=None, has_live_window_for=None,
+                 on_copilot_send=None, on_copilot_clear=None):
         """result_of(会话名) → 那个会话上次的结果或 None；切着看别的会话时用它把旧结果放回来。
         on_target_change(会话名, 人名) → 用户在群里挑了回复对象。
         on_toggle_debug(开不开) → 开关调试视图那个独立窗口。"""
@@ -558,6 +559,10 @@ class Overlay:
         self.on_follow_toggled = on_follow_toggled
         self.on_auto_persona = on_auto_persona
         self.on_persona_changed = on_persona_changed
+        self.on_copilot_send = on_copilot_send
+        self.on_copilot_clear = on_copilot_clear
+        self._copilot_logs = {}
+        self._pending_memories = {}
         self.result_of = result_of
         self._ocr_history_open = False
         self.cands = []
@@ -854,10 +859,13 @@ class Overlay:
         self._personaLayout.setContentsMargins(inset, 12, inset, 12)
         self._nurtureActions.setHorizontalSpacing(4 if compact else 8)
         self._nurtureActions.removeWidget(self.coachToggleBtn)
+        self._nurtureActions.removeWidget(self.copilotToggleBtn)
         if compact:
-            self._nurtureActions.addWidget(self.coachToggleBtn, 1, 0, 1, 2)
+            self._nurtureActions.addWidget(self.coachToggleBtn, 1, 0)
+            self._nurtureActions.addWidget(self.copilotToggleBtn, 1, 1)
         else:
             self._nurtureActions.addWidget(self.coachToggleBtn, 0, 2)
+            self._nurtureActions.addWidget(self.copilotToggleBtn, 0, 3)
         for layout in self._pageLayouts:
             layout.setContentsMargins(*margins)
         for card in self.cards:
@@ -1048,6 +1056,11 @@ class Overlay:
         self.coachToggleBtn.setToolTip("展开话术草稿润色区，贴一句你想发的话让 AI 帮你改得更自然")
         self.coachToggleBtn.clicked.connect(self._toggle_coach_editor)
         nurture_actions.addWidget(self.coachToggleBtn, 0, 2)
+        self.copilotToggleBtn = bind(ui.make_button("ghost"), "参谋对话")
+        self.copilotToggleBtn.setFixedHeight(28)
+        self.copilotToggleBtn.setToolTip("展开多轮参谋对话：用自然语言补充线下背景、追问局势或微调候选回复")
+        self.copilotToggleBtn.clicked.connect(self._toggle_copilot_card)
+        nurture_actions.addWidget(self.copilotToggleBtn, 0, 3)
         nc.addLayout(nurture_actions)
 
         nc.addWidget(_hairline(nurture_card))
@@ -1138,6 +1151,12 @@ class Overlay:
         self.inlineToneEdit = LineEdit()
         self.inlineToneEdit.setPlaceholderText("我对 TA 平时的口吻（如：不加标点随意互怼 / 礼貌简明）")
         pbox.addWidget(self.inlineToneEdit)
+        self.inlineMemoriesEdit = PlainTextEdit()
+        self.inlineMemoriesEdit.setPlaceholderText(
+            "长期补充记忆（可选，每行一条；在「参谋对话」里确认「存入记忆」也会自动写入这里）"
+        )
+        self.inlineMemoriesEdit.setFixedHeight(56)
+        pbox.addWidget(self.inlineMemoriesEdit)
         pbtns = QHBoxLayout()
         pbtns.setSpacing(8)
         self.savePersonaBtn = bind(ui.make_button("primary"), "保存画像")
@@ -1181,6 +1200,57 @@ class Overlay:
         cbox.addLayout(cbtns)
         self.coachCard.hide()
         body.addWidget(self.coachCard)
+
+        self.copilotCard = _Surface()
+        cpbox = QVBoxLayout(self.copilotCard)
+        cpbox.setContentsMargins(14, 12, 14, 12)
+        cpbox.setSpacing(8)
+        cptop = QHBoxLayout()
+        self.copilotTitle = _tlabel("参谋对话 · 补充背景与调优", 13, "text", True)
+        cptop.addWidget(self.copilotTitle, 1)
+        self.clearCopilotBtn = bind(ui.make_button("ghost"), "清空")
+        self.clearCopilotBtn.setFixedHeight(24)
+        self.clearCopilotBtn.clicked.connect(self._clear_copilot_chat)
+        cptop.addWidget(self.clearCopilotBtn)
+        close_copilot = _tool("close", "收起参谋对话", lambda: self.copilotCard.hide(), self.copilotCard, size=24)
+        cptop.addWidget(close_copilot)
+        cpbox.addLayout(cptop)
+
+        self.copilotView = PlainTextEdit()
+        self.copilotView.setReadOnly(True)
+        self.copilotView.setFixedHeight(104)
+        self.copilotView.setPlaceholderText("告诉参谋线下背景或调整方向，例如：「刚约好周六看展，想语气再自然一点」")
+        cpbox.addWidget(self.copilotView)
+
+        self.memoryBanner = _Surface(warm=True)
+        mbox = QHBoxLayout(self.memoryBanner)
+        mbox.setContentsMargins(10, 8, 10, 8)
+        mbox.setSpacing(8)
+        self.memoryHintLabel = _label("", 12, "text")
+        mbox.addWidget(self.memoryHintLabel, 1)
+        self.saveMemoryBtn = bind(ui.make_button("primary"), "存入记忆")
+        self.saveMemoryBtn.setFixedHeight(26)
+        self.saveMemoryBtn.clicked.connect(self._confirm_pending_memory)
+        mbox.addWidget(self.saveMemoryBtn)
+        self.dismissMemoryBtn = _tool("close", "忽略这条记忆建议", self._dismiss_pending_memory, self.memoryBanner, size=22)
+        mbox.addWidget(self.dismissMemoryBtn)
+        self.memoryBanner.hide()
+        cpbox.addWidget(self.memoryBanner)
+
+        cpinput_row = QHBoxLayout()
+        cpinput_row.setSpacing(6)
+        self.copilotInput = LineEdit()
+        self.copilotInput.setMaxLength(500)
+        self.copilotInput.setPlaceholderText("补充背景、问局势或微调候选（回车发送）")
+        self.copilotInput.returnPressed.connect(self._submit_copilot_message)
+        cpinput_row.addWidget(self.copilotInput, 1)
+        self.copilotSendBtn = bind(ui.make_button("primary"), "发送")
+        self.copilotSendBtn.setFixedHeight(30)
+        self.copilotSendBtn.clicked.connect(self._submit_copilot_message)
+        cpinput_row.addWidget(self.copilotSendBtn)
+        cpbox.addLayout(cpinput_row)
+        self.copilotCard.hide()
+        body.addWidget(self.copilotCard)
 
         self.progress = IndeterminateProgressBar()
         self.progress.setFixedHeight(3)
@@ -2798,6 +2868,8 @@ class Overlay:
         self.inlinePursuitBox.blockSignals(False)
         self.inlineBackgroundEdit.setPlainText(bg)
         self.inlineToneEdit.setText(tone)
+        mems = list(prof.get("memories") or [])
+        self.inlineMemoriesEdit.setPlainText("\n".join(mems))
         self.personaStatsLabel.setText(stats)
         self.personaStatsLabel.setVisible(bool(stats))
 
@@ -2855,11 +2927,12 @@ class Overlay:
         rel = settings.RELATION_TYPES[max(0, self.inlineRelationBox.currentIndex())]
         bg = self.inlineBackgroundEdit.toPlainText().strip()
         tone = self.inlineToneEdit.text().strip()
+        mems = [ln.strip() for ln in self.inlineMemoriesEdit.toPlainText().splitlines() if ln.strip()]
         persona = personas.PERSONAS[max(0, self.inlinePersonaBox.currentIndex())].id
         pursuit = None if self._group_chat(title) else max(0, self.inlinePursuitBox.currentIndex())
         try:
             settings.save_profile(
-                title, background=bg, relation=rel, my_tone=tone,
+                title, background=bg, relation=rel, my_tone=tone, memories=mems,
                 persona=persona, pursuit_level=pursuit, profile_key=pkey,
             )
         except ValueError as exc:
@@ -2901,6 +2974,92 @@ class Overlay:
         if title == self._shown:
             self._refresh_persona_ui()
             self.personaCard.show()
+
+    def _toggle_copilot_card(self):
+        if not self._shown:
+            self.set_status("请先选择或搜索一个会话", "warning")
+            return
+        opening = self.copilotCard.isHidden()
+        self.copilotCard.setVisible(opening)
+        if opening:
+            self._sync_copilot_ui(self._shown)
+            self.copilotInput.setFocus()
+
+    def _sync_copilot_ui(self, title: str):
+        entries = self._copilot_logs.get(title or "", [])
+        lines = []
+        for role, content in entries[-20:]:
+            prefix = "我" if role == "user" else "参谋"
+            lines.append(f"{prefix}：{content}")
+        self.copilotView.setPlainText("\n\n".join(lines))
+        bar = self.copilotView.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        pending = self._pending_memories.get(title or "", "")
+        if pending:
+            self.memoryHintLabel.setText(f"建议长期记住：{pending}")
+            self.memoryBanner.show()
+        else:
+            self.memoryBanner.hide()
+
+    def _submit_copilot_message(self):
+        title = self._shown
+        text = self.copilotInput.text().strip()
+        if not title:
+            self.set_status("请先选择一个会话", "warning")
+            return
+        if not text:
+            return
+        if self._busy:
+            self.set_status("正在生成中，请稍后再发送", "idle")
+            return
+        self.copilotInput.clear()
+        if self.on_copilot_send:
+            self.on_copilot_send(title, text)
+
+    def _clear_copilot_chat(self):
+        title = self._shown
+        if not title:
+            return
+        self._copilot_logs.pop(title, None)
+        self._pending_memories.pop(title, None)
+        self._sync_copilot_ui(title)
+        if self.on_copilot_clear:
+            self.on_copilot_clear(title)
+
+    def show_copilot_reply(self, title: str, user_text: str, advisor_reply: str, memory_candidate: str = ""):
+        entries = self._copilot_logs.setdefault(title, [])
+        if user_text:
+            entries.append(("user", user_text))
+        if advisor_reply:
+            entries.append(("assistant", advisor_reply))
+        del entries[:-30]
+        if memory_candidate:
+            self._pending_memories[title] = memory_candidate
+        if title == self._shown:
+            self.copilotCard.show()
+            self._sync_copilot_ui(title)
+
+    def _confirm_pending_memory(self):
+        title = self._shown
+        mem = self._pending_memories.pop(title or "", "")
+        if not title or not mem:
+            self.memoryBanner.hide()
+            return
+        pkey = self.profile_key_of(title)
+        added = settings.add_profile_memory(title, mem, profile_key=pkey)
+        self.memoryBanner.hide()
+        self._refresh_persona_ui()
+        if added and self.on_persona_changed:
+            self.on_persona_changed(title)
+        self.set_status(
+            f"已将长期记忆存入「{title}」档案" if added else "该条记忆已在档案中",
+            "success" if added else "idle",
+        )
+
+    def _dismiss_pending_memory(self):
+        if self._shown:
+            self._pending_memories.pop(self._shown, None)
+        self.memoryBanner.hide()
 
     def _fill(self, index):
         import time
@@ -3256,6 +3415,7 @@ class Overlay:
         """换正在看的会话：记录、对方最近说、条数、人设、上次的建议一起换过去。"""
         self._shown = title
         self._sync_coaching_input_ui(title)
+        self._sync_copilot_ui(title)
         archived = is_archived_chat(title)
         # Keep captureSwitch accessible even when viewing archived chats so OCR windows (e.g. KakaoTalk) remain discoverable
         self.captureSwitch.setVisible(True)

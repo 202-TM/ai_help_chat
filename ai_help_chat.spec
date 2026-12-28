@@ -18,7 +18,7 @@ hiddenimports = [
     "app.window_receiver", "app.client_launch", "core.window_feed", "core.live_context",
     "core.fill_target", "app.uia_composer",
     "services.qq_chat_archive.scope",
-    "core.engine", "core.draft", "core.fast_strategy", "core.questions",
+    "core.engine", "core.draft", "core.fast_strategy", "core.copilot", "core.questions",
     "core.providers", "core.llm", "core.privacy", "core.dpapi",
     "core.personas",
 ]
