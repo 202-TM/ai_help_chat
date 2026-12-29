@@ -68,140 +68,140 @@ SCENES: tuple[tuple[str, str, str], ...] = (
 
 PALETTES: dict[str, dict[str, str]] = {
     "reading": {
-        "BG": "#F3EDE2",
+        "BG": "#F7F4ED",
         "SURFACE": "#FFFDF9",
         "SURFACE_RAISED": "#FFFFFF",
-        "SURFACE_HOVER": "#EAE2D3",
-        "SURFACE_ACCENT": "#E8EEF8",
-        "SURFACE_WARM": "#FEF3C7",
-        "LINE": "#23201B",
-        "RULE": "#DFD7C8",
-        "LINE_STRONG": "#23201B",
-        "LINE_ACCENT": "#23201B",
-        "TEXT": "#1C1A17",
-        "TEXT_SOFT": "#3F3A33",
-        "MUTED": "#5E584E",
-        "ACCENT": "#1F5F5B",
-        "ACCENT_HOVER": "#184C49",
-        "ACCENT_PRESSED": "#123B39",
-        "ACCENT_SOFT": "#1F5F5B",
-        "ACCENT_TINT": "#E9F0EC",
+        "SURFACE_HOVER": "#EFE9DC",
+        "SURFACE_ACCENT": "#EAF2EF",
+        "SURFACE_WARM": "#FDF6E3",
+        "LINE": "#26231F",
+        "RULE": "#DCD4C6",
+        "LINE_STRONG": "#26231F",
+        "LINE_ACCENT": "#26231F",
+        "TEXT": "#1D1B18",
+        "TEXT_SOFT": "#443F38",
+        "MUTED": "#6B645A",
+        "ACCENT": "#1D645E",
+        "ACCENT_HOVER": "#16504B",
+        "ACCENT_PRESSED": "#103D39",
+        "ACCENT_SOFT": "#1D645E",
+        "ACCENT_TINT": "#EAF2EF",
         "ACCENT_TEXT": "#FFFFFF",
         "GOLD": "#92400E",
-        "GOLD_BG": "#FEF3C7",
+        "GOLD_BG": "#FEF5DB",
         "OK": "#166534",
         "WARN": "#92400E",
         "ERR": "#B91C1C",
         "DANGER_BG": "#B91C1C",
         "DANGER_TEXT": "#FFFFFF",
-        "DANGER_LINE": "#23201B",
-        "CANVAS_BG": "#E7DFD1",
-        "BADGE_BG": "#23201B",
+        "DANGER_LINE": "#26231F",
+        "CANVAS_BG": "#EDE7DA",
+        "BADGE_BG": "#26231F",
         "BADGE_TEXT": "#FFFDF9",
-        "DOT": "#23201B",
-        "FOCUS": "#1C1A17",
+        "DOT": "#26231F",
+        "FOCUS": "#1D645E",
     },
     "workspace": {
-        "BG": "#EEF1F5",
+        "BG": "#F3F5F8",
         "SURFACE": "#FFFFFF",
         "SURFACE_RAISED": "#FFFFFF",
-        "SURFACE_HOVER": "#E3EEFC",
-        "SURFACE_ACCENT": "#E0F2FE",
-        "SURFACE_WARM": "#FEF3C7",
-        "LINE": "#1B2230",
-        "RULE": "#D5DCE6",
-        "LINE_STRONG": "#1B2230",
-        "LINE_ACCENT": "#1B2230",
-        "TEXT": "#141923",
-        "TEXT_SOFT": "#343E50",
-        "MUTED": "#505B6D",
+        "SURFACE_HOVER": "#E9F0FB",
+        "SURFACE_ACCENT": "#E8F4FD",
+        "SURFACE_WARM": "#FEF6DC",
+        "LINE": "#222938",
+        "RULE": "#D7DEE8",
+        "LINE_STRONG": "#222938",
+        "LINE_ACCENT": "#222938",
+        "TEXT": "#161B26",
+        "TEXT_SOFT": "#3A4456",
+        "MUTED": "#5C677A",
         "ACCENT": "#2563EB",
         "ACCENT_HOVER": "#1D4ED8",
         "ACCENT_PRESSED": "#1E40AF",
         "ACCENT_SOFT": "#0F766E",
-        "ACCENT_TINT": "#E3EEFC",
+        "ACCENT_TINT": "#E9F0FB",
         "ACCENT_TEXT": "#FFFFFF",
         "GOLD": "#92400E",
-        "GOLD_BG": "#FEF3C7",
+        "GOLD_BG": "#FEF6DC",
         "OK": "#166534",
         "WARN": "#92400E",
         "ERR": "#B91C1C",
         "DANGER_BG": "#B91C1C",
         "DANGER_TEXT": "#FFFFFF",
-        "DANGER_LINE": "#1B2230",
-        "CANVAS_BG": "#E2E7EF",
-        "BADGE_BG": "#1B2230",
+        "DANGER_LINE": "#222938",
+        "CANVAS_BG": "#E7ECF3",
+        "BADGE_BG": "#222938",
         "BADGE_TEXT": "#FFFFFF",
-        "DOT": "#141923",
-        "FOCUS": "#141923",
+        "DOT": "#222938",
+        "FOCUS": "#2563EB",
     },
     "studio": {
-        "BG": "#1C1F24",
-        "SURFACE": "#252A31",
-        "SURFACE_RAISED": "#2E343D",
-        "SURFACE_HOVER": "#334155",
-        "SURFACE_ACCENT": "#2E294E",
-        "SURFACE_WARM": "#312817",
-        "LINE": "#D8DEE9",
-        "RULE": "#3A414D",
-        "LINE_STRONG": "#D8DEE9",
-        "LINE_ACCENT": "#D8DEE9",
+        "BG": "#191C21",
+        "SURFACE": "#22262E",
+        "SURFACE_RAISED": "#2A303A",
+        "SURFACE_HOVER": "#313A49",
+        "SURFACE_ACCENT": "#273244",
+        "SURFACE_WARM": "#2F281A",
+        "LINE": "#CBD4E1",
+        "RULE": "#38404E",
+        "LINE_STRONG": "#CBD4E1",
+        "LINE_ACCENT": "#CBD4E1",
         "TEXT": "#F1F5F9",
         "TEXT_SOFT": "#D5DCE6",
-        "MUTED": "#A6B1C2",
+        "MUTED": "#98A4B6",
         "ACCENT": "#38BDF8",
         "ACCENT_HOVER": "#7DD3FC",
         "ACCENT_PRESSED": "#0EA5E9",
         "ACCENT_SOFT": "#7DD3FC",
-        "ACCENT_TINT": "#334155",
+        "ACCENT_TINT": "#273244",
         "ACCENT_TEXT": "#0F172A",
         "GOLD": "#FBBF24",
-        "GOLD_BG": "#312817",
+        "GOLD_BG": "#2F281A",
         "OK": "#4ADE80",
         "WARN": "#FBBF24",
         "ERR": "#F87171",
         "DANGER_BG": "#DC2626",
         "DANGER_TEXT": "#FFFFFF",
-        "DANGER_LINE": "#D8DEE9",
-        "CANVAS_BG": "#14171B",
-        "BADGE_BG": "#D8DEE9",
-        "BADGE_TEXT": "#1C1F24",
-        "DOT": "#D8DEE9",
-        "FOCUS": "#F8FAFC",
+        "DANGER_LINE": "#CBD4E1",
+        "CANVAS_BG": "#13161A",
+        "BADGE_BG": "#CBD4E1",
+        "BADGE_TEXT": "#191C21",
+        "DOT": "#CBD4E1",
+        "FOCUS": "#38BDF8",
     },
     "showcase": {
-        "BG": "#F8E15C",
-        "SURFACE": "#FDF3EB",
+        "BG": "#F8E572",
+        "SURFACE": "#FEF8F2",
         "SURFACE_RAISED": "#FFFFFF",
-        "SURFACE_HOVER": "#E1F3FA",
-        "SURFACE_ACCENT": "#DFF3FA",
-        "SURFACE_WARM": "#FFF8DC",
-        "LINE": "#161514",
-        "RULE": "#E6D7CB",
-        "LINE_STRONG": "#161514",
-        "LINE_ACCENT": "#161514",
-        "TEXT": "#161514",
-        "TEXT_SOFT": "#33302B",
-        "MUTED": "#57524A",
-        "ACCENT": "#E64533",
-        "ACCENT_HOVER": "#D13827",
-        "ACCENT_PRESSED": "#B52B1C",
+        "SURFACE_HOVER": "#E4F4FA",
+        "SURFACE_ACCENT": "#E2F4FA",
+        "SURFACE_WARM": "#FFF9E0",
+        "LINE": "#1A1816",
+        "RULE": "#E4D7C9",
+        "LINE_STRONG": "#1A1816",
+        "LINE_ACCENT": "#1A1816",
+        "TEXT": "#1A1816",
+        "TEXT_SOFT": "#38342F",
+        "MUTED": "#5F5950",
+        "ACCENT": "#C93826",
+        "ACCENT_HOVER": "#B12F1E",
+        "ACCENT_PRESSED": "#942416",
         "ACCENT_SOFT": "#0E7490",
-        "ACCENT_TINT": "#E1F3FA",
-        "ACCENT_TEXT": "#161514",
+        "ACCENT_TINT": "#E4F4FA",
+        "ACCENT_TEXT": "#FFFFFF",
         "GOLD": "#92400E",
-        "GOLD_BG": "#FEF3C7",
+        "GOLD_BG": "#FEF5DB",
         "OK": "#166534",
         "WARN": "#92400E",
         "ERR": "#B91C1C",
         "DANGER_BG": "#B91C1C",
         "DANGER_TEXT": "#FFFFFF",
-        "DANGER_LINE": "#161514",
-        "CANVAS_BG": "#EED444",
-        "BADGE_BG": "#161514",
-        "BADGE_TEXT": "#FDF3EB",
-        "DOT": "#161514",
-        "FOCUS": "#161514",
+        "DANGER_LINE": "#1A1816",
+        "CANVAS_BG": "#EED85B",
+        "BADGE_BG": "#1A1816",
+        "BADGE_TEXT": "#FEF8F2",
+        "DOT": "#1A1816",
+        "FOCUS": "#E04A38",
     },
 }
 
@@ -357,14 +357,18 @@ QLabel {{
 }}
 QLineEdit, QPlainTextEdit, QTextEdit, QTextBrowser, QDateEdit, QSpinBox {{
     background: {p["SURFACE_RAISED"]};
-    border: 2px solid {p["LINE"]};
+    border: 1.5px solid {p["RULE"]};
     border-radius: 0px;
-    padding: 6px 10px;
+    padding: 7px 11px;
     color: {p["TEXT"]};
+}}
+QLineEdit:hover, QPlainTextEdit:hover, QTextEdit:hover, QTextBrowser:hover,
+QDateEdit:hover, QSpinBox:hover {{
+    border: 1.5px solid {p["LINE"]};
 }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QTextBrowser:focus,
 QDateEdit:focus, QSpinBox:focus {{
-    border: 2px solid {p["ACCENT"]};
+    border: 1.5px solid {p["ACCENT"]};
     background: {p["SURFACE"]};
 }}
 QLineEdit:disabled, QPlainTextEdit:disabled {{
@@ -373,7 +377,7 @@ QLineEdit:disabled, QPlainTextEdit:disabled {{
 }}
 QComboBox {{
     background: {p["SURFACE_RAISED"]};
-    border: 2px solid {p["LINE"]};
+    border: 1.5px solid {p["RULE"]};
     border-radius: 0px;
     padding: 5px 24px 5px 10px;
     min-height: 22px;
@@ -381,9 +385,10 @@ QComboBox {{
 }}
 QComboBox:hover {{
     background: {p["SURFACE_HOVER"]};
+    border: 1.5px solid {p["LINE"]};
 }}
 QComboBox:focus, QComboBox:on {{
-    border: 2px solid {p["ACCENT"]};
+    border: 1.5px solid {p["ACCENT"]};
 }}
 QComboBox:disabled {{
     background: {p["BG"]};
@@ -403,7 +408,7 @@ QComboBox::down-arrow {{
 }}
 QComboBox QAbstractItemView {{
     background: {p["SURFACE"]};
-    border: 2px solid {p["LINE"]};
+    border: 1.5px solid {p["LINE"]};
     border-radius: 0px;
     padding: 4px;
     color: {p["TEXT"]};
@@ -431,7 +436,7 @@ QDateEdit::drop-down {{
     subcontrol-origin: padding;
     subcontrol-position: top right;
     width: 22px;
-    border-left: 2px solid {p["LINE"]};
+    border-left: 1.5px solid {p["RULE"]};
     background: transparent;
 }}
 QSpinBox {{
@@ -441,7 +446,7 @@ QSpinBox {{
 QSpinBox::up-button, QSpinBox::down-button {{
     width: 18px;
     background: transparent;
-    border-left: 2px solid {p["LINE"]};
+    border-left: 1.5px solid {p["RULE"]};
 }}
 QDialog, QMessageBox {{
     background: {p["BG"]};
@@ -469,7 +474,7 @@ QCalendarWidget QAbstractItemView:enabled {{
 }}
 QProgressBar {{
     background: {p["SURFACE"]};
-    border: 2px solid {p["LINE"]};
+    border: 1.5px solid {p["LINE"]};
     border-radius: 0px;
 }}
 QProgressBar::chunk {{
@@ -482,10 +487,10 @@ QCheckBox {{
     background: transparent;
 }}
 QCheckBox::indicator {{
-    width: 17px;
-    height: 17px;
+    width: 16px;
+    height: 16px;
     border-radius: 0px;
-    border: 2px solid {p["LINE"]};
+    border: 1.5px solid {p["LINE"]};
     background: {p["SURFACE_RAISED"]};
 }}
 QCheckBox::indicator:hover {{
@@ -493,14 +498,14 @@ QCheckBox::indicator:hover {{
 }}
 QCheckBox::indicator:checked {{
     background: {p["ACCENT"]};
-    border-color: {p["LINE"]};
+    border-color: {p["ACCENT"]};
 }}
 QCheckBox:disabled {{
     color: {disabled_text};
 }}
 QListWidget {{
     background: {p["SURFACE_RAISED"]};
-    border: 2px solid {p["LINE"]};
+    border: 1.5px solid {p["RULE"]};
     border-radius: 0px;
     padding: 4px;
     color: {p["TEXT"]};
@@ -520,17 +525,17 @@ QListWidget::item:selected {{
 QToolTip {{
     background: {p["SURFACE"]};
     color: {p["TEXT"]};
-    border: 2px solid {p["LINE"]};
+    border: 1.5px solid {p["LINE"]};
     border-radius: 0px;
     padding: 6px 9px;
 }}
 QScrollBar:vertical {{
     background: transparent;
-    width: 8px;
+    width: 6px;
     margin: 2px 1px;
 }}
 QScrollBar::handle:vertical {{
-    background: {p["LINE"]};
+    background: {p["RULE"]};
     border-radius: 0px;
     min-height: 28px;
 }}
@@ -629,26 +634,28 @@ def paint_manga_canvas(painter: QPainter, rect: QRectF, *, draw_border: bool = T
             QPointF(0.0, h),
         ])
         overlay = QColor(SURFACE)
-        overlay.setAlpha(118 if _THEME_MODE != "studio" else 42)
+        overlay.setAlpha(78 if _THEME_MODE != "studio" else 28)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         painter.setBrush(overlay)
         painter.drawPolygon(slash)
 
-        # 低干扰漫画网点（局部 10px 步距，避免喧宾夺主）
+        # 简约低干扰漫画网点（16px 疏网点，保留漫画纸感而不喧宾夺主）
         dot_color = QColor(DOT)
-        dot_color.setAlpha(24 if _THEME_MODE != "studio" else 22)
+        dot_color.setAlpha(14 if _THEME_MODE != "studio" else 16)
         painter.setBrush(dot_color)
-        step = 11
-        for y in range(4, int(h), step):
-            for x in range(4, int(w), step):
+        step = 16
+        for y in range(6, int(h), step):
+            for x in range(6, int(w), step):
                 painter.drawRect(x, y, 1, 1)
 
     if draw_border:
         painter.setRenderHint(QPainter.Antialiasing, False)
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(LINE), 2.0))
-        painter.drawRect(rect.adjusted(1.0, 1.0, -1.0, -1.0))
+        frame_c = QColor(LINE)
+        frame_c.setAlpha(165 if _THEME_MODE != "studio" else 130)
+        painter.setPen(QPen(frame_c, 1.5))
+        painter.drawRect(rect.adjusted(0.75, 0.75, -0.75, -0.75))
     painter.restore()
 
 
@@ -980,6 +987,8 @@ class MangaButton(QPushButton):
             fg = QColor(TEXT if hovered else TEXT_SOFT)
 
         border = QColor(LINE)
+        if self._kind == "icon" and not hovered and not pressed and not checked:
+            border = QColor(RULE)
         if not enabled:
             fill.setAlpha(120)
             fg.setAlpha(135)
@@ -987,15 +996,30 @@ class MangaButton(QPushButton):
 
         poly = self._shape_poly(body)
         if draw_chrome:
-            # 干脆硬偏移墨影（按下时归零，悬停轻抬 3px）
+            # 简约漫画硬偏移墨影（主按钮/悬停给清晰硬影，次要按钮微轻硬影，图标常态零负担）
             if not pressed and enabled:
-                sh_dx, sh_dy = (3.0, 3.0) if (hovered or self._kind == "primary") else (2.0, 2.0)
-                shadow_poly = poly.translated(sh_dx, sh_dy)
-                p.setPen(Qt.NoPen)
-                p.setBrush(border)
-                p.drawPolygon(shadow_poly)
+                if self._kind in ("primary", "danger") or checked:
+                    sh_dx, sh_dy = (3.0, 3.0) if hovered else (2.2, 2.2)
+                    sh_col = QColor(LINE)
+                    sh_col.setAlpha(185 if _THEME_MODE != "studio" else 135)
+                elif hovered:
+                    sh_dx, sh_dy = (2.2, 2.2)
+                    sh_col = QColor(LINE)
+                    sh_col.setAlpha(135 if _THEME_MODE != "studio" else 110)
+                elif self._kind == "secondary":
+                    sh_dx, sh_dy = (1.6, 1.6)
+                    sh_col = QColor(LINE)
+                    sh_col.setAlpha(46 if _THEME_MODE != "studio" else 70)
+                else:
+                    sh_dx, sh_dy, sh_col = 0.0, 0.0, None
+                if sh_col is not None:
+                    shadow_poly = poly.translated(sh_dx, sh_dy)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(sh_col)
+                    p.drawPolygon(shadow_poly)
 
-            p.setPen(QPen(border, 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            stroke_w = 1.6 if self._kind in ("primary", "danger") or hovered or checked else 1.35
+            p.setPen(QPen(border, stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             p.setBrush(fill)
             p.drawPolygon(poly)
 
@@ -1094,7 +1118,7 @@ class SurfaceCard(QFrame):
         self.warm = warm
         self.shape = shape
         self.variant = variant % 3
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         theme_bus().changed.connect(self.update)
 
@@ -1109,28 +1133,39 @@ class SurfaceCard(QFrame):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
 
-        # 为硬偏移墨影预留 4px 外缘
-        shadow_x = -4.0 if self.shape == "bubble-right" else 4.0
-        shadow_y = 4.0
-        draw_w = w - 6.0
-        draw_h = h - 6.0
-        offset_x = 4.0 if self.shape == "bubble-right" else 1.0
+        # 简约漫画硬偏移墨影（保留平涂零模糊漫画感，减轻大面积黑影压迫）
+        is_bubble = self.shape in ("bubble-left", "bubble-right")
+        is_ribbon = self.shape == "ribbon"
+        sh = 2.6 if (is_bubble or self.accent or is_ribbon) else 2.2
+        shadow_x = -sh if self.shape == "bubble-right" else sh
+        shadow_y = sh
+        draw_w = w - 5.0
+        draw_h = h - 5.0
+        offset_x = 3.5 if self.shape == "bubble-right" else 1.0
         offset_y = 1.0
 
         poly = folded_polygon(draw_w, draw_h, self.shape, self.variant).translated(offset_x, offset_y)
         border = QColor(LINE)
-        if self.shape == "ribbon" and self.accent:
+        if is_ribbon and self.accent:
             fill = QColor(BADGE_BG)
         else:
             fill = QColor(SURFACE_ACCENT if self.accent else (SURFACE_WARM if self.warm else SURFACE))
 
-        # 实色硬偏移墨影（零模糊）
+        # 轻盈实色硬偏移墨影（零模糊：普通卡片轻柔印影，气泡/折带清晰硬影）
+        shadow_color = QColor(LINE)
+        if is_ribbon:
+            shadow_color.setAlpha(150 if _THEME_MODE != "studio" else 110)
+        elif is_bubble or self.accent:
+            shadow_color.setAlpha(88 if _THEME_MODE != "studio" else 96)
+        else:
+            shadow_color.setAlpha(44 if _THEME_MODE != "studio" else 72)
         p.setPen(Qt.NoPen)
-        p.setBrush(border)
+        p.setBrush(shadow_color)
         p.drawPolygon(poly.translated(shadow_x, shadow_y))
 
-        # 折面主体 + 2.2px 墨线描边
-        p.setPen(QPen(border, 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        # 折面主体 + 1.5px 细腻钢笔墨线（气泡/折带 1.7px）
+        stroke_w = 1.7 if (is_bubble or is_ribbon or self.accent) else 1.45
+        p.setPen(QPen(border, stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(fill)
         p.drawPolygon(poly)
 
@@ -1138,7 +1173,7 @@ class SurfaceCard(QFrame):
         if self.accent and self.shape == "panel":
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(ACCENT))
-            p.drawRect(QRectF(offset_x + 7.0, offset_y + 10.0, 4.0, max(14.0, draw_h - 22.0)))
+            p.drawRect(QRectF(offset_x + 7.0, offset_y + 10.0, 3.0, max(14.0, draw_h - 22.0)))
 
 
 class PillSwitch(QAbstractButton):
@@ -1225,14 +1260,16 @@ class PillSwitch(QAbstractButton):
         ])
 
         border = QColor(LINE)
+        sh = QColor(LINE)
+        sh.setAlpha(60 if _THEME_MODE != "studio" else 80)
         p.setPen(Qt.NoPen)
-        p.setBrush(border)
-        p.drawPolygon(poly.translated(2.0, 2.0))
+        p.setBrush(sh)
+        p.drawPolygon(poly.translated(1.5, 1.5))
 
         fill = QColor(ACCENT if self._pos > 0.5 else SURFACE_RAISED)
         if not self.isEnabled():
             fill.setAlpha(120)
-        p.setPen(QPen(border, 2.0))
+        p.setPen(QPen(border, 1.5))
         p.setBrush(fill)
         p.drawPolygon(poly)
 
