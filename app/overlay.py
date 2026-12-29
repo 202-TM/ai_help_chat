@@ -104,7 +104,7 @@ class _ThemedLabel(QLabel):
             else:
                 bg, fg = ui.SURFACE_RAISED, color
             self.setStyleSheet(
-                f"QLabel {{ color: {fg}; background: {bg}; border: 1.5px solid {ui.LINE}; "
+                f"QLabel {{ color: {fg}; background: {bg}; border: 1px solid {ui.RULE if self._role == 'muted' else ui.LINE}; "
                 f"border-radius: 0px; padding: 2px 9px; }}"
             )
         else:
@@ -158,11 +158,12 @@ def _ribbon_heading(source, size=17, parent=None) -> ui.SurfaceCard:
     """漫画阶梯折带区块标题（黑底反白折带，与 pop-zine.css .heading h2 同源）。"""
     wrap = ui.SurfaceCard(parent, accent=True, shape="ribbon", variant=0)
     wrap.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+    wrap.setMinimumHeight(max(30, size + 16))
     lay = QHBoxLayout(wrap)
-    lay.setContentsMargins(18, 6, 20, 8)
+    lay.setContentsMargins(16, 5, 18, 7)
     lbl = _tlabel(source, size, "badge_text", True, parent=wrap)
     lbl.setWordWrap(False)
-    lbl.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+    lbl.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
     lay.addWidget(lbl)
     return wrap
 
@@ -781,17 +782,17 @@ class Overlay:
     def _refresh_chrome_styles(self):
         if getattr(self, "_brandIconPath", "") and not self._brandMark.pixmap().isNull():
             self._brandMark.setStyleSheet(
-                f"QLabel {{ background: #FAF2DD; border: 2px solid {ui.LINE}; border-radius: 0px; padding: 1px; }}"
+                f"QLabel {{ background: #FAF2DD; border: 1.5px solid {ui.LINE}; border-radius: 0px; padding: 1px; }}"
             )
         else:
             self._brandMark.setStyleSheet(
                 f"QLabel {{ background: {ui.ACCENT}; color: {ui.ACCENT_TEXT}; "
-                f"border: 2px solid {ui.LINE}; border-radius: 0px; font-size: 12px; font-weight: 900; }}"
+                f"border: 1.5px solid {ui.LINE}; border-radius: 0px; font-size: 12px; font-weight: 900; }}"
             )
         self.settingsButton.setIcon(ui.make_icon("settings", ui.TEXT, 14))
         self._refresh_config_pill()
         self.updateBar.setStyleSheet(
-            f"QWidget#updateBar {{ background: {ui.SURFACE_ACCENT}; border-bottom: 2px solid {ui.LINE}; }}"
+            f"QWidget#updateBar {{ background: {ui.SURFACE_ACCENT}; border-bottom: 1.5px solid {ui.LINE}; }}"
         )
         if getattr(self, "themeButton", None) is not None:
             self.themeButton.set_icon_name("palette")
@@ -803,7 +804,7 @@ class Overlay:
             btn.update()
         if getattr(self, "emptyEmblem", None) is not None:
             self.emptyEmblem.setStyleSheet(
-                f"QLabel {{ background: {ui.SURFACE_ACCENT}; border: 2px solid {ui.LINE}; "
+                f"QLabel {{ background: {ui.SURFACE_ACCENT}; border: 1.5px solid {ui.LINE}; "
                 f"border-radius: 0px; }}"
             )
             self.emptyEmblem.setPixmap(ui.make_icon("bolt", ui.LINE, 22).pixmap(22, 22))
@@ -811,7 +812,7 @@ class Overlay:
             self.context.update()
         if getattr(self, "activityView", None) is not None:
             self.activityView.setStyleSheet(
-                f"QTextBrowser {{ background: {ui.SURFACE}; border: 2px solid {ui.LINE}; "
+                f"QTextBrowser {{ background: {ui.SURFACE}; border: 1.5px solid {ui.RULE}; "
                 f"border-radius: 0px; padding: 10px; color: {ui.TEXT_SOFT}; }}"
             )
         if getattr(self, "historyButton", None) is not None:
@@ -3557,7 +3558,9 @@ class Overlay:
             bind(self.summary, lambda line=action_line: line)
             bind(self.intent, lambda body=intent_body: body)
             conf = (result.get("strategy_decision") or {}).get("confidence")
+            has_conf = isinstance(conf, (int, float))
             bind(self.tension, lambda c=conf: f"把握 {c:.0%}" if isinstance(c, (int, float)) else "")
+            self.tension.setVisible(has_conf)
         else:
             bind(self.summary, lambda: T("建议：") + _choice(answers, "best_action"))
             bind(self.intent, lambda suffix=coaching_suffix: T("可能意图 · ") + _choice(answers, "true_intent") +
@@ -3567,6 +3570,7 @@ class Overlay:
             bind(self.tension, lambda: f"{T('紧张度')} {score:.0f}/9" if valid_score else "")
             role = "err" if (valid_score and score >= 6) else ("warn" if (valid_score and score >= 3) else "muted")
             self.tension.set_role(role)
+            self.tension.setVisible(valid_score)
         self.empty.setVisible(not self.cands and not is_archived_chat(self._shown))
         self.insight.setVisible(bool(self.cands) or bool(reading) or bool(coaching_lines))
         self.referenceNote.setVisible(bool(self.cands) and not self._compact)

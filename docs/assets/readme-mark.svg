@@ -1,10 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-labelledby="title">
   <title id="title">AI Help Chat · efHelpme</title>
-  <rect x="4" y="4" width="88" height="88" rx="22" fill="#ffffff" stroke="#232a28" stroke-width="4"/>
-  <path d="M6 28h84" stroke="#232a28" stroke-width="3"/>
-  <circle cx="20" cy="17" r="4" fill="#ff6058"/>
-  <circle cx="33" cy="17" r="4" fill="#ffbd2e"/>
-  <circle cx="46" cy="17" r="4" fill="#28c840"/>
-  <rect x="18" y="38" width="60" height="42" rx="12" fill="#e3f3ed" stroke="#18745a" stroke-width="3"/>
-  <text x="48" y="66" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="800" fill="#232a28">EF</text>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8ba6ac"/>
+      <stop offset="68%" stop-color="#bac9c6"/>
+      <stop offset="100%" stop-color="#f2ead8"/>
+    </linearGradient>
+    <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#26231f" fill-opacity="0.08"/>
+    </pattern>
+  </defs>
+  <!-- Soft manga offset ink shadow -->
+  <polygon points="18,12 184,12 184,166 168,184 12,184 12,26" fill="#26231f" fill-opacity="0.18" transform="translate(5,5)"/>
+  <!-- Chamfered warm-paper manga frame -->
+  <polygon points="18,12 184,12 184,166 168,184 12,184 12,26" fill="#f7f4ed" stroke="#26231f" stroke-width="4" stroke-linejoin="round"/>
+  <polygon points="18,12 184,12 184,166 168,184 12,184 12,26" fill="url(#dots)"/>
+  <!-- Circular retro halftone backdrop -->
+  <circle cx="96" cy="98" r="66" fill="url(#sky)" stroke="#26231f" stroke-width="3.2"/>
+  <!-- Headband tails -->
+  <polygon points="108,72 133,44 146,56 118,77" fill="#fffdf9" stroke="#1d1b18" stroke-width="5.5" stroke-linejoin="round"/>
+  <polygon points="118,76 154,68 148,88 116,83" fill="#f5bc54" stroke="#1d1b18" stroke-width="5.5" stroke-linejoin="round"/>
+  <!-- Drooping comic ears -->
+  <path d="M64,79 L45,112 C42,120 48,127 56,126 L66,123 Z" fill="#1d1b18"/>
+  <path d="M124,79 L141,110 C144,118 138,125 130,125 L120,121 Z" fill="#1d1b18"/>
+  <!-- Face -->
+  <circle cx="94" cy="101" r="36" fill="#fffdf9" stroke="#1d1b18" stroke-width="5.8"/>
+  <!-- Headband -->
+  <path d="M62,84 Q94,69 126,84 L124,92 L64,92 Z" fill="#fffdf9" stroke="#1d1b18" stroke-width="5.2" stroke-linejoin="round"/>
+  <!-- Determined triangle eyes -->
+  <polygon points="71,100 85,107 75,115" fill="#1d1b18"/>
+  <polygon points="115,100 101,107 111,115" fill="#1d1b18"/>
+  <!-- Nose & mouth -->
+  <polygon points="82,115 99,115 90.5,123" fill="#1d1b18" stroke="#1d1b18" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M90.5,122 L90.5,129 M83,132 L90.5,128 L100,133" fill="none" stroke="#1d1b18" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

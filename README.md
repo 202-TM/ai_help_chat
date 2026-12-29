@@ -23,11 +23,24 @@
 
 > 安全与隐私承诺：单会话只读处理、默认关闭自动扣费、默认开启发送前敏感信息脱敏、Windows 归档密钥 DPAPI 加密 + SSRF 拦截、绝不自动点击发送，也不操作转账与红包。完整说明见 [用户使用与感情养成指南](使用教程.md) 与 [首次安装与配置](docs/FIRST_RUN.md)。
 
-### 界面与视觉预览
+### 界面与视觉预览（简约漫画分镜风格）
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/202-TM/ai_help_chat/main/docs/assets/social-preview.png" width="820" alt="AI Help Chat · efHelpme 产品概览：微信与 QQ 双端 AI 聊天养成与高情商回复助手（Windows + Android）" />
 </p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <strong>Windows 桌面端（纯 PySide6 简约漫画）</strong><br />
+      <img src="https://raw.githubusercontent.com/202-TM/ai_help_chat/main/docs/assets/preview-desktop.png" width="320" alt="Windows 桌面端简约漫画分镜界面预览：关系养成、对话参考与折角候选回复气泡" />
+    </td>
+    <td align="center" width="50%">
+      <strong>Android 独立端（移动简约漫画）</strong><br />
+      <img src="https://raw.githubusercontent.com/202-TM/ai_help_chat/main/docs/assets/preview-mobile.png" width="320" alt="Android 独立端简约漫画分镜界面预览：平台切换、通知上下文与折角回复气泡" />
+    </td>
+  </tr>
+</table>
 
 <a id="highlights"></a>
 
