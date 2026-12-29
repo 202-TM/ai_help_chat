@@ -2,8 +2,8 @@
 ; Build: ISCC.exe installer\ai_help_chat.iss
 
 #define AppName "AI Help Chat"
-#define AppVersion "0.3.0"
-#define AppNumericVersion "0.3.0.0"
+#define AppVersion "0.3.1"
+#define AppNumericVersion "0.3.1.0"
 #define AppPublisher "17hwliao"
 #ifndef AppSourceDir
   #define AppSourceDir "..\dist\ai_help_chat"

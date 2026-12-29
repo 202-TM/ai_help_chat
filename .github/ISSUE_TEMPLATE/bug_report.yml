@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: 版本号 / Commit
-      placeholder: "例如：v0.3.0 或最新 main 分支 commit"
+      placeholder: "例如：v0.3.1 或最新 main 分支 commit"
     validations:
       required: true
 
@@ -23,9 +23,9 @@ body:
       label: 涉及端与模块
       options:
         - Windows 桌面端（微信 4.x UIA / QQ 窗口识别）
-        - Windows 桌面端（界面 / 托盘 / 快捷键 / 更新）
+        - Windows 桌面端（参谋对话 / 长期记忆 / 托盘与快捷键）
         - Android 独立端（通知上下文 / 生成 / UI）
-        - 局域网历史同步 / 本地归档
+        - 局域网历史同步 / Web 归档助手
         - 模型接口 / 画像与回复质量
         - 文档与构建打包
     validations:
@@ -35,7 +35,7 @@ body:
     id: env
     attributes:
       label: 运行环境
-      placeholder: "例如：Windows 11 + 微信 4.2 / QQ 9.9，或 Android 15 (OnePlus) + efHelpme v0.3.0"
+      placeholder: "例如：Windows 11 + 微信 4.2 / QQ 9.9，或 Android 15 (OnePlus) + efHelpme v0.3.1"
     validations:
       required: true
 
